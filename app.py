@@ -5,12 +5,16 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
-from sklearn.ensemble import RandomForestClassifier
+from advanced_features import render_advanced
+from explain_agent import build_context, make_tools, render_explain, template_explanation
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precision_score,
                              recall_score, roc_auc_score)
-from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 st.set_page_config(page_title="Disease Risk Prediction", page_icon="🩺", layout="wide")
 
@@ -199,6 +203,9 @@ h1, h2, h3, p, label, button, input, textarea, li, .stTabs button {font-family: 
 .bmi {display: inline-block; margin: .1rem 0 .4rem; padding: .35rem .8rem; border-radius: 99px; font-weight: 700; font-size: .88rem;
   background: rgba(37,99,235,.14); border: 1px solid rgba(37,99,235,.35);}
 
+  background-image: linear-gradient(100deg, #1D4ED8, #0D9488); background-color: #1D4ED8; color: #fff;
+  box-shadow: 0 14px 28px -14px rgba(29,78,216,.9);}
+  transform: translateY(-2px); color: #fff; box-shadow: 0 18px 32px -14px rgba(13,148,136,.9);}
 
 /* ---------- results dashboard ---------- */
 .section-title {font-size: 1.3rem; font-weight: 800; margin: 2.4rem 0 .3rem; letter-spacing: -0.01em; display: flex; align-items: center; gap: .6rem;}
@@ -311,36 +318,27 @@ div[data-testid="stButton"] button[kind="primary"]:hover, div[data-testid="stBut
 """
 st.markdown(CSS, unsafe_allow_html=True)
 
-CLEAN_CSS = """
-<style>
-.stApp {background-image: radial-gradient(circle at 0% 0%, rgba(37,99,235,.08), transparent 38%), radial-gradient(circle at 100% 100%, rgba(13,148,136,.08), transparent 40%);}
-.block-container {max-width: 980px;}
-.hero {padding: 1.6rem 1.7rem 1.3rem; border-radius: 20px;}
-.hero h1 {font-size: 2rem;}
-.hero p {font-size: 1rem; max-width: 32rem;}
-.ecg {max-width: 280px; height: 30px; margin-top: .7rem;}
-.quote {margin: .9rem 0 .2rem; padding: .15rem 0 .15rem .9rem; border-radius: 0; border-left: 3px solid #2563EB; background: transparent; font-size: .95rem;}
-.quote small {margin-top: .1rem;}
-.sec {margin: 1rem 0 .4rem; font-size: 1rem;}
-.stTabs [data-baseweb="tab-list"] {gap: .4rem;}
-.stTabs [data-baseweb="tab-panel"] {background: transparent; border: none; padding: .4rem 0 0; margin-top: .4rem;}
-div[data-testid="stExpander"] {border: 1px solid rgba(128,128,128,.28); border-radius: 16px; background: rgba(128,128,128,.05); margin-top: .8rem;}
-div[data-testid="stExpander"] summary {font-weight: 700;}
-.stephead {display: flex; align-items: center; gap: .8rem; margin: 1.3rem 0 .5rem;}
-.stephead .n {display: inline-grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: 50%; color: #fff; font-weight: 800;
-  background: linear-gradient(135deg, #1D4ED8, #0D9488);}
-.stephead b {display: block; font-size: 1.15rem; font-weight: 800; line-height: 1.2;}
-.stephead small {opacity: .65; font-weight: 600;}
-.st-key-check {position: sticky; bottom: .8rem; z-index: 50; padding: .35rem 0;}
-.section-title {margin-top: 2rem;}
-.rcard {padding: 1.3rem 1.2rem 1.1rem;}
-.notice {margin-bottom: .8rem;}
-</style>
-"""
-st.markdown(CLEAN_CSS, unsafe_allow_html=True)
-
 
 # ------------------------------------------------------------------ models (trained when the app starts)
+SCORING = {"Accuracy": "accuracy", "Precision": "precision", "Recall": "recall", "F1 score": "f1", "ROC-AUC": "roc_auc"}
+RF_NAME = "Random Forest (used by this app)"
+
+
+def compare_models(X, y, rf_factory):
+    """5-fold cross-validation of three models on the same folds. Only the Random Forest is used for scores."""
+    folds = StratifiedKFold(5, shuffle=True, random_state=42)
+    candidates = {
+        RF_NAME: rf_factory(),
+        "Gradient Boosting": HistGradientBoostingClassifier(max_iter=150, learning_rate=0.05, max_depth=3, random_state=42),
+        "Logistic Regression": make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(max_iter=1000)),
+    }
+    rows = []
+    for name, mdl in candidates.items():
+        res = cross_validate(mdl, X, y, cv=folds, scoring=SCORING)
+        rows.append({"Model": name, **{k: float(res[f"test_{k}"].mean()) for k in SCORING}})
+    return rows
+
+
 def build(X, y):
     Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
 
@@ -350,7 +348,8 @@ def build(X, y):
     model = new_model().fit(Xtr, ytr)
     pred, prob = model.predict(Xte), model.predict_proba(Xte)[:, 1]
     tn, fp, fn, tp = confusion_matrix(yte, pred).ravel()
-    cv = cross_val_score(new_model(), X, y, cv=StratifiedKFold(5, shuffle=True, random_state=42), scoring="accuracy").mean()
+    compare = compare_models(X, y, new_model)
+    cv = compare[0]["Accuracy"]  # Random Forest 5-fold CV accuracy (same value as before)
     rng = np.random.default_rng(42)  # 20 smaller forests on resampled data, used for the likely score range
     boots = []
     for i in range(20):
@@ -363,7 +362,7 @@ def build(X, y):
         "metrics": {"Accuracy": accuracy_score(yte, pred), "Precision": precision_score(yte, pred),
                     "Recall": recall_score(yte, pred), "F1 score": f1_score(yte, pred),
                     "ROC-AUC": roc_auc_score(yte, prob), "5-fold CV accuracy": cv},
-        "cm": (tn, fp, fn, tp), "n": len(X), "n_test": len(yte), "pos_rate": float(y.mean()),
+        "cm": (tn, fp, fn, tp), "n": len(X), "n_test": len(yte), "pos_rate": float(y.mean()), "compare": compare,
     }
 
 
@@ -532,6 +531,23 @@ def metrics_block(title, entry):
         'held out for testing.</div>', unsafe_allow_html=True)
 
 
+def compare_block(title, entry):
+    rows, keys = entry["compare"], list(SCORING)
+    best = {k: max(r[k] for r in rows) for k in keys}
+    head = "<tr><th>Model</th>" + "".join(f"<th>{k}</th>" for k in keys) + "</tr>"
+    body = "".join("<tr><th style='text-align:left'>" + r["Model"] + "</th>" + "".join(
+        f"<td><b>{r[k] * 100:.1f}%</b></td>" if r[k] == best[k] else f"<td>{r[k] * 100:.1f}%</td>" for k in keys) + "</tr>"
+        for r in rows)
+    def tops(k):  # all models within 0.05 points of the best (ties are shown, not hidden)
+        return " and ".join(r["Model"] for r in rows if best[k] - r[k] < 0.0005)
+    st.markdown(f'<div class="sec">{title}</div><table class="cm">{head}{body}</table>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="help">Bold = best in that column. Best ROC-AUC: <b>{tops("ROC-AUC")}</b> ({best["ROC-AUC"]:.3f}). '
+        f'Best recall: <b>{tops("Recall")}</b> ({best["Recall"] * 100:.0f}%). With only {entry["n"]} records, gaps of a few '
+        'points are within normal variation, so treat this table as a check, not a winner announcement. '
+        'The scores in this app still come from the Random Forest.</div>', unsafe_allow_html=True)
+
+
 # ------------------------------------------------------------------ state, callbacks
 DEFAULTS = {
     "age": 35, "sex": "Female", "preg": 0, "height": 160, "weight": 60,
@@ -646,6 +662,16 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         whatif = predict(DM, {**d_vals, "BMI": 24.9}) if bmi > 24.9 else None
 
     lvl_d, lvl_h = level(p_d), level(p_h)
+    # Make the latest assessment available to the optional history module.
+    st.session_state["hg_latest_record"] = {
+        "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
+        "age": int(age), "bmi": float(bmi),
+        "systolic": None if pd.isna(sbp) else float(sbp),
+        "diastolic": None if pd.isna(dbp) else float(dbp),
+        "glucose": None if pd.isna(fasting) else float(fasting),
+        "cholesterol": None if pd.isna(chol) else float(chol),
+        "diabetes_score": float(p_d), "heart_score": float(p_h),
+    }
     tone = max(lvl_d, lvl_h, key=lambda x: ORDER[x])
     icon, head, sub = HEADLINE[tone]
     assumed_txt = ", ".join(assumed)
@@ -676,6 +702,18 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
     st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}'
                 f'{drivers_card("Heart disease score", "h", drv_h)}</div>', unsafe_allow_html=True)
 
+    # Explain my result: the AI (optional) can only get scores by running the models above as tools.
+    tools_impl = make_tools({"diabetes": DM, "heart": HM}, {"diabetes": d_vals, "heart": h_vals}, predict, drivers, level)
+    allowed_scores = {round(x * 100) for x in (p_d, p_h, lo_d, hi_d, lo_h, hi_h, p_lo, p_hi)}
+    if whatif is not None:
+        allowed_scores.add(round(whatif * 100))
+    offline_text = (template_explanation("Diabetes", p_d, lvl_d, lo_d, hi_d, drv_d) + "<br><br>"
+                    + template_explanation("Heart disease", p_h, lvl_h, lo_h, hi_h, drv_h)
+                    + ("<br><br>Typical values were used for: " + assumed_txt + ", so treat this as a rough guide." if assumed else "")
+                    + "<br><br>These are model scores from small datasets, not probabilities or a diagnosis. Please see a doctor "
+                      "for proper testing.")
+    render_explain(tools_impl, build_context(d_vals, h_vals, assumed, sex), allowed_scores, offline_text)
+
     delta_pts = round(p_hi * 100) - round(p_lo * 100)
     if delta_pts > 0:
         reading = f"For this profile, the heart score is about {delta_pts} points higher with high blood sugar."
@@ -683,25 +721,24 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         reading = "For this profile, the heart score is not higher with high blood sugar."
     else:
         reading = "For this profile, blood sugar makes little difference to the heart score."
-    with st.expander("🍬 Blood sugar and heart score: model sensitivity"):
-        st.markdown(
-            '<div class="panel"><p>We compare two inputs while keeping everything else you entered the same, to show how the heart '
-            f'model responds to fasting blood sugar. {reading} This compares model outputs. It is not proof that one condition '
-            'causes the other.</p><table class="sens"><tr><th>Scenario</th><th>Fasting blood sugar</th><th>Heart model score</th><th>Change</th></tr>'
-            f'<tr class="{"you" if fbs_flag == 0 else ""}"><td>Baseline</td><td>120 mg/dL or below</td><td>{round(p_lo * 100)} / 100</td><td>-</td></tr>'
-            f'<tr class="{"you" if fbs_flag == 1 else ""}"><td>Modified</td><td>Above 120 mg/dL</td><td>{round(p_hi * 100)} / 100</td><td>{delta_pts:+d} points</td></tr></table>'
-            f'{bar("Normal blood sugar", p_lo)}{bar("High blood sugar", p_hi)}</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Model sensitivity: blood sugar and heart score</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="panel"><p>We compare two inputs while keeping everything else you entered the same, to show how the heart '
+        f'model responds to fasting blood sugar. {reading} This compares model outputs. It is not proof that one condition '
+        'causes the other.</p><table class="sens"><tr><th>Scenario</th><th>Fasting blood sugar</th><th>Heart model score</th><th>Change</th></tr>'
+        f'<tr class="{"you" if fbs_flag == 0 else ""}"><td>Baseline</td><td>120 mg/dL or below</td><td>{round(p_lo * 100)} / 100</td><td>-</td></tr>'
+        f'<tr class="{"you" if fbs_flag == 1 else ""}"><td>Modified</td><td>Above 120 mg/dL</td><td>{round(p_hi * 100)} / 100</td><td>{delta_pts:+d} points</td></tr></table>'
+        f'{bar("Normal blood sugar", p_lo)}{bar("High blood sugar", p_hi)}</div>', unsafe_allow_html=True)
     if whatif is not None:
         base_pts, alt_pts = round(p_d * 100), round(whatif * 100)
-        with st.expander("⚖️ Body weight and diabetes score: model sensitivity"):
-            st.markdown(
-                '<div class="panel"><p>We change only your BMI to the upper end of the healthy range (24.9). This compares model '
-                'outputs. It is not a promise of what weight loss would do for you.</p><table class="sens"><tr><th>Scenario</th>'
-                '<th>BMI</th><th>Diabetes model score</th><th>Change</th></tr>'
-                f'<tr><td>Your input</td><td>{bmi}</td><td>{base_pts} / 100</td><td>-</td></tr>'
-                f'<tr><td>BMI at 24.9</td><td>24.9</td><td>{alt_pts} / 100</td><td>{alt_pts - base_pts:+d} points</td></tr></table></div>',
-                unsafe_allow_html=True)
-
+        st.markdown('<div class="section-title">Model sensitivity: body weight and diabetes score</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="panel"><p>We change only your BMI to the upper end of the healthy range (24.9). This compares model '
+            'outputs. It is not a promise of what weight loss would do for you.</p><table class="sens"><tr><th>Scenario</th>'
+            '<th>BMI</th><th>Diabetes model score</th><th>Change</th></tr>'
+            f'<tr><td>Your input</td><td>{bmi}</td><td>{base_pts} / 100</td><td>-</td></tr>'
+            f'<tr><td>BMI at 24.9</td><td>24.9</td><td>{alt_pts} / 100</td><td>{alt_pts - base_pts:+d} points</td></tr></table></div>',
+            unsafe_allow_html=True)
 
     focus = []
     if ORDER[lvl_d] >= 1 or (not pd.isna(glucose) and glucose >= 140) or (not pd.isna(fasting) and fasting > 120):
@@ -720,7 +757,7 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
           '<div class="habit"><b>🚭 Avoid tobacco</b>Smoking raises heart risk. Ask for help if you want to quit.</div>'
           '<div class="habit"><b>😴 Sleep well</b>Most adults need about 7 to 9 hours of sleep.</div>'
           '<div class="habit"><b>🩺 Regular check-ups</b>Check blood pressure, sugar and cholesterol regularly.</div></div>'
-          '<div class="note" style="margin-top:.8rem">Open <b>← Edit my answers</b> and then the <b>Nutrition guide</b> tab for the full food list.</div></div>',
+          '<div class="note" style="margin-top:.8rem">Open <b>← Edit my answers</b> and then the <b>④ Nutrition guide</b> tab for the full food list.</div></div>',
         unsafe_allow_html=True)
     st.markdown('<div class="urgent"><b>Call emergency services (112 in India) right away for:</b>chest pain or pressure, pain '
                 'spreading to the arm, jaw or back, shortness of breath, cold sweat or fainting.</div>'
@@ -761,11 +798,13 @@ else:
     # ============================================================== FORM VIEW
     st.markdown(
         BRAND +
-        '<div class="hero"><span class="tag"><i></i>Educational screening tool · Not a medical diagnosis</span>'
+        '<div class="hero"><span class="tag"><i></i>AI-powered health screening</span>'
         '<h1>Understand your health. Take action early.</h1>'
         '<p>Answer a few health questions to explore your estimated diabetes and heart disease risk.</p>'
         '<svg class="ecg" viewBox="0 0 420 44" preserveAspectRatio="none"><path d="M0 24 H70 L82 24 L92 8 L104 40 '
-        'L114 24 H190 L202 24 L212 6 L224 42 L234 24 H310 L322 24 L332 10 L344 38 L354 24 H420"/></svg></div>', unsafe_allow_html=True)
+        'L114 24 H190 L202 24 L212 6 L224 42 L234 24 H310 L322 24 L332 10 L344 38 L354 24 H420"/></svg></div>'
+        '<div class="chips"><span class="chip c1">🩸 Diabetes screening</span><span class="chip c2">❤️ Heart health screening</span>'
+        '<span class="chip c3">Educational tool · Not a medical diagnosis</span></div>', unsafe_allow_html=True)
     if "quote" not in st.session_state:
         st.session_state["quote"] = random.choice(QUOTES)
     st.markdown(quote_html(*st.session_state["quote"]), unsafe_allow_html=True)
@@ -777,10 +816,12 @@ else:
                 'The scores come from the trained models.</div>', unsafe_allow_html=True)
     st.write("")
 
-    tab_check, tab_food, tab_model = st.tabs(["Check my risk", "Nutrition guide", "Model performance"])
+    tab_basic, tab_lab, tab_fam, tab_food, tab_model = st.tabs(
+        ["①  Health details", "②  Lab values", "③  Family history", "④  Nutrition guide", "⑤  Model performance"])
 
-    with tab_check:
-        st.markdown('<div class="stephead"><span class="n">1</span><div><b>Health details</b><small>About a minute. Tick "I don\'t know" when unsure: a typical value is used and your result is marked.</small></div></div>', unsafe_allow_html=True)
+    with tab_basic:
+        st.markdown('<div class="help">Things you can find out at home or from a quick check-up. Tick "I don\'t know" '
+                    'when you are unsure: a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
         st.markdown('<div class="sec">👤 Personal information</div>', unsafe_allow_html=True)
         c1, c2, c3, c4 = st.columns(4)
         age = c1.number_input("Age (years, 21 or older)", 21, 90, key="age")
@@ -820,59 +861,64 @@ else:
         c1.caption(f"Medical type: {CHEST_PAIN_TYPE[cp_label]}")
         c2.selectbox("Chest pain during exercise?", ["No", "Yes"], key="exang")
 
-        with st.expander("Step 2 · Lab values (optional)"):
-            st.markdown('<div class="notice"><b>Optional clinical measurements</b>These come from lab tests, scans or a clinic '
-                        'visit. Most people do not know them, so "I don\'t know" is the default. Unknown values are replaced with '
-                        'the typical value from the training data, and your results are clearly marked.</div>', unsafe_allow_html=True)
-            st.markdown('<div class="sec">🩸 For the diabetes model</div>', unsafe_allow_html=True)
-            a, b = st.columns(2)
-            with_unknown(a, "Insulin, 2 hours after glucose drink (mu U/ml)", 0, 900, "insulin", help="Serum insulin from a lab test.")
-            with_unknown(b, "Triceps skin fold thickness (mm)", 5, 100, "skin", help="Measured with a skin-fold caliper at the back of the upper arm.")
-            st.markdown('<div class="sec">❤️ For the heart model</div>', unsafe_allow_html=True)
-            a, b = st.columns(2)
-            with_unknown(a, "Highest heart rate in an exercise test (bpm)", 60, 220, "maxhr")
-            with_unknown(b, "ST depression (oldpeak)", 0.0, 7.0, "oldpeak", help="A measurement from an exercise ECG test.")
-            a, b = st.columns(2)
-            a.selectbox("Resting ECG result", [UNKNOWN] + list(ECG), key="ecg")
-            b.selectbox("Exercise ECG slope", [UNKNOWN] + list(SLOPE), key="slope")
-            a, b = st.columns(2)
-            a.selectbox("Blocked vessels seen on scan (0 to 3)", [UNKNOWN, "0", "1", "2", "3"], key="ca")
-            b.selectbox("Thalassemia blood test", [UNKNOWN] + list(THAL), key="thal")
+    with tab_lab:
+        st.markdown('<div class="notice"><b>Optional clinical measurements</b>These come from lab tests, scans or a clinic '
+                    'visit. Most people do not know them, so "I don\'t know" is the default. Unknown values are replaced with '
+                    'the typical value from the training data, and your results are clearly marked.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sec">🩸 For the diabetes model</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with_unknown(a, "Insulin, 2 hours after glucose drink (mu U/ml)", 0, 900, "insulin", help="Serum insulin from a lab test.")
+        with_unknown(b, "Triceps skin fold thickness (mm)", 5, 100, "skin", help="Measured with a skin-fold caliper at the back of the upper arm.")
+        st.markdown('<div class="sec">❤️ For the heart model</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with_unknown(a, "Highest heart rate in an exercise test (bpm)", 60, 220, "maxhr")
+        with_unknown(b, "ST depression (oldpeak)", 0.0, 7.0, "oldpeak", help="A measurement from an exercise ECG test.")
+        a, b = st.columns(2)
+        a.selectbox("Resting ECG result", [UNKNOWN] + list(ECG), key="ecg")
+        b.selectbox("Exercise ECG slope", [UNKNOWN] + list(SLOPE), key="slope")
+        a, b = st.columns(2)
+        a.selectbox("Blocked vessels seen on scan (0 to 3)", [UNKNOWN, "0", "1", "2", "3"], key="ca")
+        b.selectbox("Thalassemia blood test", [UNKNOWN] + list(THAL), key="thal")
 
-        with st.expander("Step 3 · Family history (optional)"):
-            st.markdown('<div class="notice"><b>Family history of diabetes</b>Diabetes in blood relatives is an input of the '
-                        'diabetes model. Add the relatives you know about, <b>including relatives who do not have diabetes</b>. '
-                        'If you skip this step, a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
-            with st.form("relative_form", clear_on_submit=True):
-                c1, c2, c3 = st.columns([2, 1.3, 1.3])
-                rel = c1.selectbox("Relative", list(RELATIVES))
-                has_dm = c2.selectbox("Has or had diabetes?", ["No", "Yes"])
-                rage = c3.number_input("Age", 1, 100, 50,
-                                       help="If they have diabetes: the age when it was diagnosed. If not: their current age.")
-                added = st.form_submit_button("Add relative")
-            if added:
-                st.session_state.setdefault("relatives", []).append({"rel": rel, "dm": has_dm == "Yes", "age": int(rage)})
-            rels = st.session_state.get("relatives", [])
-            if rels:
-                rows = "".join(
-                    f'<tr><td>{r["rel"]}</td><td>{"Diabetes, diagnosed at " + str(r["age"]) if r["dm"] else "No diabetes, age " + str(r["age"])}</td>'
-                    f'<td>{RELATIVES[r["rel"]] * 100:g}%</td></tr>' for r in rels)
-                st.markdown('<table class="sens"><tr><th>Relative</th><th>Details</th><th>Genes shared</th></tr>' + rows + '</table>',
-                            unsafe_allow_html=True)
-                r1, r2 = st.columns(2)
-                r1.button("Remove last", on_click=remove_last_relative)
-                r2.button("Clear list", on_click=clear_relatives)
-                fam = compute_dpf(rels)
-                typ = float(DM["medians"]["DiabetesPedigreeFunction"])
-                word = "above" if fam > typ * 1.1 else "below" if fam < typ * 0.9 else "close to"
-                st.markdown(f'<div class="bmi">Your family history score: {fam:.2f} · {word} the typical value ({typ:.2f})</div>',
-                            unsafe_allow_html=True)
-            else:
-                st.markdown('<div class="help">No relatives added yet. A typical family history score will be used.</div>',
-                            unsafe_allow_html=True)
-            st.caption("Calculated with the published diabetes pedigree function (Smith et al., 1988): relatives with diabetes raise the score, and healthy older relatives lower it. Close relatives count more than distant ones.")
-        st.write("")
-        st.button("Check my risk", type="primary", on_click=show_results, key="check")
+    with tab_fam:
+        st.markdown('<div class="notice"><b>Family history of diabetes</b>Diabetes in blood relatives is an input of the '
+                    'diabetes model. Add the relatives you know about, <b>including relatives who do not have diabetes</b>. '
+                    'If you skip this tab, a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
+        with st.form("relative_form", clear_on_submit=True):
+            c1, c2, c3 = st.columns([2, 1.3, 1.3])
+            rel = c1.selectbox("Relative", list(RELATIVES))
+            has_dm = c2.selectbox("Has or had diabetes?", ["No", "Yes"])
+            rage = c3.number_input("Age", 1, 100, 50,
+                                   help="If they have diabetes: the age when it was diagnosed. If not: their current age.")
+            added = st.form_submit_button("Add relative")
+        if added:
+            st.session_state.setdefault("relatives", []).append({"rel": rel, "dm": has_dm == "Yes", "age": int(rage)})
+        rels = st.session_state.get("relatives", [])
+        if rels:
+            rows = "".join(
+                f'<tr><td>{r["rel"]}</td><td>{"Diabetes, diagnosed at " + str(r["age"]) if r["dm"] else "No diabetes, age " + str(r["age"])}</td>'
+                f'<td>{RELATIVES[r["rel"]] * 100:g}%</td></tr>' for r in rels)
+            st.markdown('<table class="sens"><tr><th>Relative</th><th>Details</th><th>Genes shared</th></tr>' + rows + '</table>',
+                        unsafe_allow_html=True)
+            r1, r2 = st.columns(2)
+            r1.button("Remove last", on_click=remove_last_relative)
+            r2.button("Clear list", on_click=clear_relatives)
+            fam = compute_dpf(rels)
+            typ = float(DM["medians"]["DiabetesPedigreeFunction"])
+            word = "above" if fam > typ * 1.1 else "below" if fam < typ * 0.9 else "close to"
+            st.markdown(f'<div class="bmi">Your family history score: {fam:.2f} · {word} the typical value ({typ:.2f})</div>',
+                        unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="help">No relatives added yet. A typical family history score will be used.</div>',
+                        unsafe_allow_html=True)
+        with st.expander("How is the family history score calculated?"):
+            st.markdown(
+                "It follows the published *diabetes pedigree function* used to build the diabetes dataset (Smith et al., 1988):\n\n"
+                "`score = (20 + sum of share × (88 − age at diagnosis) for relatives with diabetes) ÷ "
+                "(50 + sum of share × (age − 14) for relatives without diabetes)`\n\n"
+                "*Share* is the fraction of genes you have in common with the relative: 0.5 for parents and full siblings, "
+                "0.25 for half siblings, grandparents, aunts and uncles, and 0.125 for half aunts or uncles and first cousins. "
+                "Terms below zero count as zero.")
 
     with tab_food:
         st.markdown('<div class="help">What to eat and what to limit for a healthy sugar level and a healthy heart. '
@@ -897,11 +943,26 @@ else:
                     unsafe_allow_html=True)
         metrics_block("🩸 Diabetes model", DM)
         metrics_block("❤️ Heart model", HM)
+        st.markdown('<div class="section-title">Model comparison</div>'
+                    '<div class="section-sub">The same data, the same 5 folds, three algorithms. Recall (catching real cases) and '
+                    'ROC-AUC (ranking people by risk) matter most for screening.</div>', unsafe_allow_html=True)
+        compare_block("🩸 Diabetes: 5-fold cross-validation", DM)
+        compare_block("❤️ Heart: 5-fold cross-validation", HM)
+        st.markdown('<div class="note"><b>Future scope: a larger dataset.</b> The CDC Diabetes Health Indicators dataset (UCI) has '
+                    '253,680 survey respondents and 21 features such as high blood pressure, high cholesterol, BMI, smoking and '
+                    'physical activity, so a model could work without lab values. Caveats: 2015 US self-reported survey data, '
+                    'prediabetes is grouped with diabetes, and only about 14% are positive, so class weights or threshold tuning '
+                    'would be needed. Follow the acknowledgment policy on the dataset page if you use it.</div>', unsafe_allow_html=True)
         st.markdown('<div class="note">Limits: small datasets, specific patient groups, and scores are not exact probabilities.</div>',
                     unsafe_allow_html=True)
 
+    st.write("")
+    st.button("Check my risk", type="primary", on_click=show_results, key="check")
+
+# Advanced modules are additive: the existing prediction workflow and model objects above stay intact.
+render_advanced(DM, HM)
 
 st.markdown('<div class="foot"><b>Disease Risk Prediction</b> · Diabetes and heart screening · Random Forest · Streamlit · v2.0<br>'
-            'Artificial Intelligence and Data Science · HNN College of Engineering<br>'
-            'Educational screening tool, not a medical diagnosis. This app has no accounts or database and does not '
-            'store your answers itself.</div>', unsafe_allow_html=True)
+            'B-45 · Artificial Intelligence and Data Science · HNN College of Engineering<br>'
+                        'Educational screening tool, not a medical diagnosis. Your answers are used to compute scores in this session. They leave the app '
+                'only if you tick the consent box for the optional AI explanation, or choose to save history (Supabase).</div>' , unsafe_allow_html=True)
