@@ -199,9 +199,6 @@ h1, h2, h3, p, label, button, input, textarea, li, .stTabs button {font-family: 
 .bmi {display: inline-block; margin: .1rem 0 .4rem; padding: .35rem .8rem; border-radius: 99px; font-weight: 700; font-size: .88rem;
   background: rgba(37,99,235,.14); border: 1px solid rgba(37,99,235,.35);}
 
-  background-image: linear-gradient(100deg, #1D4ED8, #0D9488); background-color: #1D4ED8; color: #fff;
-  box-shadow: 0 14px 28px -14px rgba(29,78,216,.9);}
-  transform: translateY(-2px); color: #fff; box-shadow: 0 18px 32px -14px rgba(13,148,136,.9);}
 
 /* ---------- results dashboard ---------- */
 .section-title {font-size: 1.3rem; font-weight: 800; margin: 2.4rem 0 .3rem; letter-spacing: -0.01em; display: flex; align-items: center; gap: .6rem;}
@@ -313,6 +310,34 @@ div[data-testid="stButton"] button[kind="primary"]:hover, div[data-testid="stBut
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
+
+CLEAN_CSS = """
+<style>
+.stApp {background-image: radial-gradient(circle at 0% 0%, rgba(37,99,235,.08), transparent 38%), radial-gradient(circle at 100% 100%, rgba(13,148,136,.08), transparent 40%);}
+.block-container {max-width: 980px;}
+.hero {padding: 1.6rem 1.7rem 1.3rem; border-radius: 20px;}
+.hero h1 {font-size: 2rem;}
+.hero p {font-size: 1rem; max-width: 32rem;}
+.ecg {max-width: 280px; height: 30px; margin-top: .7rem;}
+.quote {margin: .9rem 0 .2rem; padding: .15rem 0 .15rem .9rem; border-radius: 0; border-left: 3px solid #2563EB; background: transparent; font-size: .95rem;}
+.quote small {margin-top: .1rem;}
+.sec {margin: 1rem 0 .4rem; font-size: 1rem;}
+.stTabs [data-baseweb="tab-list"] {gap: .4rem;}
+.stTabs [data-baseweb="tab-panel"] {background: transparent; border: none; padding: .4rem 0 0; margin-top: .4rem;}
+div[data-testid="stExpander"] {border: 1px solid rgba(128,128,128,.28); border-radius: 16px; background: rgba(128,128,128,.05); margin-top: .8rem;}
+div[data-testid="stExpander"] summary {font-weight: 700;}
+.stephead {display: flex; align-items: center; gap: .8rem; margin: 1.3rem 0 .5rem;}
+.stephead .n {display: inline-grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: 50%; color: #fff; font-weight: 800;
+  background: linear-gradient(135deg, #1D4ED8, #0D9488);}
+.stephead b {display: block; font-size: 1.15rem; font-weight: 800; line-height: 1.2;}
+.stephead small {opacity: .65; font-weight: 600;}
+.st-key-check {position: sticky; bottom: .8rem; z-index: 50; padding: .35rem 0;}
+.section-title {margin-top: 2rem;}
+.rcard {padding: 1.3rem 1.2rem 1.1rem;}
+.notice {margin-bottom: .8rem;}
+</style>
+"""
+st.markdown(CLEAN_CSS, unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ models (trained when the app starts)
@@ -658,24 +683,25 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         reading = "For this profile, the heart score is not higher with high blood sugar."
     else:
         reading = "For this profile, blood sugar makes little difference to the heart score."
-    st.markdown('<div class="section-title">Model sensitivity: blood sugar and heart score</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="panel"><p>We compare two inputs while keeping everything else you entered the same, to show how the heart '
-        f'model responds to fasting blood sugar. {reading} This compares model outputs. It is not proof that one condition '
-        'causes the other.</p><table class="sens"><tr><th>Scenario</th><th>Fasting blood sugar</th><th>Heart model score</th><th>Change</th></tr>'
-        f'<tr class="{"you" if fbs_flag == 0 else ""}"><td>Baseline</td><td>120 mg/dL or below</td><td>{round(p_lo * 100)} / 100</td><td>-</td></tr>'
-        f'<tr class="{"you" if fbs_flag == 1 else ""}"><td>Modified</td><td>Above 120 mg/dL</td><td>{round(p_hi * 100)} / 100</td><td>{delta_pts:+d} points</td></tr></table>'
-        f'{bar("Normal blood sugar", p_lo)}{bar("High blood sugar", p_hi)}</div>', unsafe_allow_html=True)
+    with st.expander("🍬 Blood sugar and heart score: model sensitivity"):
+        st.markdown(
+            '<div class="panel"><p>We compare two inputs while keeping everything else you entered the same, to show how the heart '
+            f'model responds to fasting blood sugar. {reading} This compares model outputs. It is not proof that one condition '
+            'causes the other.</p><table class="sens"><tr><th>Scenario</th><th>Fasting blood sugar</th><th>Heart model score</th><th>Change</th></tr>'
+            f'<tr class="{"you" if fbs_flag == 0 else ""}"><td>Baseline</td><td>120 mg/dL or below</td><td>{round(p_lo * 100)} / 100</td><td>-</td></tr>'
+            f'<tr class="{"you" if fbs_flag == 1 else ""}"><td>Modified</td><td>Above 120 mg/dL</td><td>{round(p_hi * 100)} / 100</td><td>{delta_pts:+d} points</td></tr></table>'
+            f'{bar("Normal blood sugar", p_lo)}{bar("High blood sugar", p_hi)}</div>', unsafe_allow_html=True)
     if whatif is not None:
         base_pts, alt_pts = round(p_d * 100), round(whatif * 100)
-        st.markdown('<div class="section-title">Model sensitivity: body weight and diabetes score</div>', unsafe_allow_html=True)
-        st.markdown(
-            '<div class="panel"><p>We change only your BMI to the upper end of the healthy range (24.9). This compares model '
-            'outputs. It is not a promise of what weight loss would do for you.</p><table class="sens"><tr><th>Scenario</th>'
-            '<th>BMI</th><th>Diabetes model score</th><th>Change</th></tr>'
-            f'<tr><td>Your input</td><td>{bmi}</td><td>{base_pts} / 100</td><td>-</td></tr>'
-            f'<tr><td>BMI at 24.9</td><td>24.9</td><td>{alt_pts} / 100</td><td>{alt_pts - base_pts:+d} points</td></tr></table></div>',
-            unsafe_allow_html=True)
+        with st.expander("⚖️ Body weight and diabetes score: model sensitivity"):
+            st.markdown(
+                '<div class="panel"><p>We change only your BMI to the upper end of the healthy range (24.9). This compares model '
+                'outputs. It is not a promise of what weight loss would do for you.</p><table class="sens"><tr><th>Scenario</th>'
+                '<th>BMI</th><th>Diabetes model score</th><th>Change</th></tr>'
+                f'<tr><td>Your input</td><td>{bmi}</td><td>{base_pts} / 100</td><td>-</td></tr>'
+                f'<tr><td>BMI at 24.9</td><td>24.9</td><td>{alt_pts} / 100</td><td>{alt_pts - base_pts:+d} points</td></tr></table></div>',
+                unsafe_allow_html=True)
+
 
     focus = []
     if ORDER[lvl_d] >= 1 or (not pd.isna(glucose) and glucose >= 140) or (not pd.isna(fasting) and fasting > 120):
@@ -694,7 +720,7 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
           '<div class="habit"><b>🚭 Avoid tobacco</b>Smoking raises heart risk. Ask for help if you want to quit.</div>'
           '<div class="habit"><b>😴 Sleep well</b>Most adults need about 7 to 9 hours of sleep.</div>'
           '<div class="habit"><b>🩺 Regular check-ups</b>Check blood pressure, sugar and cholesterol regularly.</div></div>'
-          '<div class="note" style="margin-top:.8rem">Open <b>← Edit my answers</b> and then the <b>④ Nutrition guide</b> tab for the full food list.</div></div>',
+          '<div class="note" style="margin-top:.8rem">Open <b>← Edit my answers</b> and then the <b>Nutrition guide</b> tab for the full food list.</div></div>',
         unsafe_allow_html=True)
     st.markdown('<div class="urgent"><b>Call emergency services (112 in India) right away for:</b>chest pain or pressure, pain '
                 'spreading to the arm, jaw or back, shortness of breath, cold sweat or fainting.</div>'
@@ -735,13 +761,11 @@ else:
     # ============================================================== FORM VIEW
     st.markdown(
         BRAND +
-        '<div class="hero"><span class="tag"><i></i>AI-powered health screening</span>'
+        '<div class="hero"><span class="tag"><i></i>Educational screening tool · Not a medical diagnosis</span>'
         '<h1>Understand your health. Take action early.</h1>'
         '<p>Answer a few health questions to explore your estimated diabetes and heart disease risk.</p>'
         '<svg class="ecg" viewBox="0 0 420 44" preserveAspectRatio="none"><path d="M0 24 H70 L82 24 L92 8 L104 40 '
-        'L114 24 H190 L202 24 L212 6 L224 42 L234 24 H310 L322 24 L332 10 L344 38 L354 24 H420"/></svg></div>'
-        '<div class="chips"><span class="chip c1">🩸 Diabetes screening</span><span class="chip c2">❤️ Heart health screening</span>'
-        '<span class="chip c3">Educational tool · Not a medical diagnosis</span></div>', unsafe_allow_html=True)
+        'L114 24 H190 L202 24 L212 6 L224 42 L234 24 H310 L322 24 L332 10 L344 38 L354 24 H420"/></svg></div>', unsafe_allow_html=True)
     if "quote" not in st.session_state:
         st.session_state["quote"] = random.choice(QUOTES)
     st.markdown(quote_html(*st.session_state["quote"]), unsafe_allow_html=True)
@@ -753,12 +777,10 @@ else:
                 'The scores come from the trained models.</div>', unsafe_allow_html=True)
     st.write("")
 
-    tab_basic, tab_lab, tab_fam, tab_food, tab_model = st.tabs(
-        ["①  Health details", "②  Lab values", "③  Family history", "④  Nutrition guide", "⑤  Model performance"])
+    tab_check, tab_food, tab_model = st.tabs(["Check my risk", "Nutrition guide", "Model performance"])
 
-    with tab_basic:
-        st.markdown('<div class="help">Things you can find out at home or from a quick check-up. Tick "I don\'t know" '
-                    'when you are unsure: a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
+    with tab_check:
+        st.markdown('<div class="stephead"><span class="n">1</span><div><b>Health details</b><small>About a minute. Tick "I don\'t know" when unsure: a typical value is used and your result is marked.</small></div></div>', unsafe_allow_html=True)
         st.markdown('<div class="sec">👤 Personal information</div>', unsafe_allow_html=True)
         c1, c2, c3, c4 = st.columns(4)
         age = c1.number_input("Age (years, 21 or older)", 21, 90, key="age")
@@ -798,64 +820,59 @@ else:
         c1.caption(f"Medical type: {CHEST_PAIN_TYPE[cp_label]}")
         c2.selectbox("Chest pain during exercise?", ["No", "Yes"], key="exang")
 
-    with tab_lab:
-        st.markdown('<div class="notice"><b>Optional clinical measurements</b>These come from lab tests, scans or a clinic '
-                    'visit. Most people do not know them, so "I don\'t know" is the default. Unknown values are replaced with '
-                    'the typical value from the training data, and your results are clearly marked.</div>', unsafe_allow_html=True)
-        st.markdown('<div class="sec">🩸 For the diabetes model</div>', unsafe_allow_html=True)
-        a, b = st.columns(2)
-        with_unknown(a, "Insulin, 2 hours after glucose drink (mu U/ml)", 0, 900, "insulin", help="Serum insulin from a lab test.")
-        with_unknown(b, "Triceps skin fold thickness (mm)", 5, 100, "skin", help="Measured with a skin-fold caliper at the back of the upper arm.")
-        st.markdown('<div class="sec">❤️ For the heart model</div>', unsafe_allow_html=True)
-        a, b = st.columns(2)
-        with_unknown(a, "Highest heart rate in an exercise test (bpm)", 60, 220, "maxhr")
-        with_unknown(b, "ST depression (oldpeak)", 0.0, 7.0, "oldpeak", help="A measurement from an exercise ECG test.")
-        a, b = st.columns(2)
-        a.selectbox("Resting ECG result", [UNKNOWN] + list(ECG), key="ecg")
-        b.selectbox("Exercise ECG slope", [UNKNOWN] + list(SLOPE), key="slope")
-        a, b = st.columns(2)
-        a.selectbox("Blocked vessels seen on scan (0 to 3)", [UNKNOWN, "0", "1", "2", "3"], key="ca")
-        b.selectbox("Thalassemia blood test", [UNKNOWN] + list(THAL), key="thal")
+        with st.expander("Step 2 · Lab values (optional)"):
+            st.markdown('<div class="notice"><b>Optional clinical measurements</b>These come from lab tests, scans or a clinic '
+                        'visit. Most people do not know them, so "I don\'t know" is the default. Unknown values are replaced with '
+                        'the typical value from the training data, and your results are clearly marked.</div>', unsafe_allow_html=True)
+            st.markdown('<div class="sec">🩸 For the diabetes model</div>', unsafe_allow_html=True)
+            a, b = st.columns(2)
+            with_unknown(a, "Insulin, 2 hours after glucose drink (mu U/ml)", 0, 900, "insulin", help="Serum insulin from a lab test.")
+            with_unknown(b, "Triceps skin fold thickness (mm)", 5, 100, "skin", help="Measured with a skin-fold caliper at the back of the upper arm.")
+            st.markdown('<div class="sec">❤️ For the heart model</div>', unsafe_allow_html=True)
+            a, b = st.columns(2)
+            with_unknown(a, "Highest heart rate in an exercise test (bpm)", 60, 220, "maxhr")
+            with_unknown(b, "ST depression (oldpeak)", 0.0, 7.0, "oldpeak", help="A measurement from an exercise ECG test.")
+            a, b = st.columns(2)
+            a.selectbox("Resting ECG result", [UNKNOWN] + list(ECG), key="ecg")
+            b.selectbox("Exercise ECG slope", [UNKNOWN] + list(SLOPE), key="slope")
+            a, b = st.columns(2)
+            a.selectbox("Blocked vessels seen on scan (0 to 3)", [UNKNOWN, "0", "1", "2", "3"], key="ca")
+            b.selectbox("Thalassemia blood test", [UNKNOWN] + list(THAL), key="thal")
 
-    with tab_fam:
-        st.markdown('<div class="notice"><b>Family history of diabetes</b>Diabetes in blood relatives is an input of the '
-                    'diabetes model. Add the relatives you know about, <b>including relatives who do not have diabetes</b>. '
-                    'If you skip this tab, a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
-        with st.form("relative_form", clear_on_submit=True):
-            c1, c2, c3 = st.columns([2, 1.3, 1.3])
-            rel = c1.selectbox("Relative", list(RELATIVES))
-            has_dm = c2.selectbox("Has or had diabetes?", ["No", "Yes"])
-            rage = c3.number_input("Age", 1, 100, 50,
-                                   help="If they have diabetes: the age when it was diagnosed. If not: their current age.")
-            added = st.form_submit_button("Add relative")
-        if added:
-            st.session_state.setdefault("relatives", []).append({"rel": rel, "dm": has_dm == "Yes", "age": int(rage)})
-        rels = st.session_state.get("relatives", [])
-        if rels:
-            rows = "".join(
-                f'<tr><td>{r["rel"]}</td><td>{"Diabetes, diagnosed at " + str(r["age"]) if r["dm"] else "No diabetes, age " + str(r["age"])}</td>'
-                f'<td>{RELATIVES[r["rel"]] * 100:g}%</td></tr>' for r in rels)
-            st.markdown('<table class="sens"><tr><th>Relative</th><th>Details</th><th>Genes shared</th></tr>' + rows + '</table>',
-                        unsafe_allow_html=True)
-            r1, r2 = st.columns(2)
-            r1.button("Remove last", on_click=remove_last_relative)
-            r2.button("Clear list", on_click=clear_relatives)
-            fam = compute_dpf(rels)
-            typ = float(DM["medians"]["DiabetesPedigreeFunction"])
-            word = "above" if fam > typ * 1.1 else "below" if fam < typ * 0.9 else "close to"
-            st.markdown(f'<div class="bmi">Your family history score: {fam:.2f} · {word} the typical value ({typ:.2f})</div>',
-                        unsafe_allow_html=True)
-        else:
-            st.markdown('<div class="help">No relatives added yet. A typical family history score will be used.</div>',
-                        unsafe_allow_html=True)
-        with st.expander("How is the family history score calculated?"):
-            st.markdown(
-                "It follows the published *diabetes pedigree function* used to build the diabetes dataset (Smith et al., 1988):\n\n"
-                "`score = (20 + sum of share × (88 − age at diagnosis) for relatives with diabetes) ÷ "
-                "(50 + sum of share × (age − 14) for relatives without diabetes)`\n\n"
-                "*Share* is the fraction of genes you have in common with the relative: 0.5 for parents and full siblings, "
-                "0.25 for half siblings, grandparents, aunts and uncles, and 0.125 for half aunts or uncles and first cousins. "
-                "Terms below zero count as zero.")
+        with st.expander("Step 3 · Family history (optional)"):
+            st.markdown('<div class="notice"><b>Family history of diabetes</b>Diabetes in blood relatives is an input of the '
+                        'diabetes model. Add the relatives you know about, <b>including relatives who do not have diabetes</b>. '
+                        'If you skip this step, a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
+            with st.form("relative_form", clear_on_submit=True):
+                c1, c2, c3 = st.columns([2, 1.3, 1.3])
+                rel = c1.selectbox("Relative", list(RELATIVES))
+                has_dm = c2.selectbox("Has or had diabetes?", ["No", "Yes"])
+                rage = c3.number_input("Age", 1, 100, 50,
+                                       help="If they have diabetes: the age when it was diagnosed. If not: their current age.")
+                added = st.form_submit_button("Add relative")
+            if added:
+                st.session_state.setdefault("relatives", []).append({"rel": rel, "dm": has_dm == "Yes", "age": int(rage)})
+            rels = st.session_state.get("relatives", [])
+            if rels:
+                rows = "".join(
+                    f'<tr><td>{r["rel"]}</td><td>{"Diabetes, diagnosed at " + str(r["age"]) if r["dm"] else "No diabetes, age " + str(r["age"])}</td>'
+                    f'<td>{RELATIVES[r["rel"]] * 100:g}%</td></tr>' for r in rels)
+                st.markdown('<table class="sens"><tr><th>Relative</th><th>Details</th><th>Genes shared</th></tr>' + rows + '</table>',
+                            unsafe_allow_html=True)
+                r1, r2 = st.columns(2)
+                r1.button("Remove last", on_click=remove_last_relative)
+                r2.button("Clear list", on_click=clear_relatives)
+                fam = compute_dpf(rels)
+                typ = float(DM["medians"]["DiabetesPedigreeFunction"])
+                word = "above" if fam > typ * 1.1 else "below" if fam < typ * 0.9 else "close to"
+                st.markdown(f'<div class="bmi">Your family history score: {fam:.2f} · {word} the typical value ({typ:.2f})</div>',
+                            unsafe_allow_html=True)
+            else:
+                st.markdown('<div class="help">No relatives added yet. A typical family history score will be used.</div>',
+                            unsafe_allow_html=True)
+            st.caption("Calculated with the published diabetes pedigree function (Smith et al., 1988): relatives with diabetes raise the score, and healthy older relatives lower it. Close relatives count more than distant ones.")
+        st.write("")
+        st.button("Check my risk", type="primary", on_click=show_results, key="check")
 
     with tab_food:
         st.markdown('<div class="help">What to eat and what to limit for a healthy sugar level and a healthy heart. '
@@ -883,8 +900,6 @@ else:
         st.markdown('<div class="note">Limits: small datasets, specific patient groups, and scores are not exact probabilities.</div>',
                     unsafe_allow_html=True)
 
-    st.write("")
-    st.button("Check my risk", type="primary", on_click=show_results, key="check")
 
 st.markdown('<div class="foot"><b>Disease Risk Prediction</b> · Diabetes and heart screening · Random Forest · Streamlit · v2.0<br>'
             'Artificial Intelligence and Data Science · HNN College of Engineering<br>'
