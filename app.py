@@ -739,8 +739,8 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
                 '<div class="section-sub">We swapped each of your values for the typical value in the data and measured how '
                 'the model score changed. These explanations come from the trained models.</div>',
                 unsafe_allow_html=True)
-    st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}'
-                    render_agent({
+    st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}')
+    render_agent({
         "models": {"diabetes": DM, "heart": HM},
         "vals": {"diabetes": d_vals, "heart": h_vals},
         "scores": {"diabetes": (p_d, lo_d, hi_d), "heart": (p_h, lo_h, hi_h)},
