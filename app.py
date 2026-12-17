@@ -5,11 +5,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
-from advanced_features import render_advanced
-from explain_agent import build_context, make_tools, render_explain, template_explanation
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
-from sklearn.impute import SimpleImputer
+from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
+from sklearn.impute import SimpleImputer
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precision_score,
                              recall_score, roc_auc_score)
 from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
@@ -65,6 +64,16 @@ ECG = {"Normal": 0, "ST-T wave abnormality": 1, "Left ventricular hypertrophy": 
 SLOPE = {"Upsloping": 1, "Flat": 2, "Downsloping": 3}
 THAL = {"Normal": 3, "Fixed defect": 6, "Reversible defect": 7}
 UNKNOWN = "I don't know"
+
+# Which trained model the app uses. Options: "Random Forest", "Gradient Boosting", "Logistic Regression",
+# or "Best" to pick the model with the highest cross-validated ROC-AUC for each disease.
+ACTIVE_MODEL = "Random Forest"
+MODEL_NAMES = ["Random Forest", "Gradient Boosting", "Logistic Regression"]
+ABOUT = {
+    "Random Forest": "A Random Forest combines many decision trees and averages their votes.",
+    "Gradient Boosting": "Gradient boosting builds small decision trees one after another, each correcting the mistakes of the last.",
+    "Logistic Regression": "Logistic regression adds up weighted inputs to produce a score.",
+}
 
 FRIENDLY = {
     "Pregnancies": "Pregnancies", "Glucose": "Blood glucose (2-hour test)", "BloodPressure": "Blood pressure (bottom)",
@@ -136,58 +145,264 @@ FOOD = {
 }
 GROUP_ICON = {"good": "🟢", "warn": "🟠", "bad": "🔴"}
 
-from ui_theme import CSS
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&display=swap');
+h1, h2, h3, p, label, button, input, textarea, li, .stTabs button {font-family: 'Manrope', system-ui, sans-serif;}
+#MainMenu, footer {visibility: hidden;}
+.stApp {
+  background-image:
+    radial-gradient(circle at 0% 0%, rgba(37,99,235,.13), transparent 40%),
+    radial-gradient(circle at 100% 100%, rgba(13,148,136,.13), transparent 42%);
+}
+.block-container {max-width: 1120px; padding-top: 1.2rem; padding-bottom: 3rem;}
+
+/* ---------- brand bar ---------- */
+.brand {display: flex; align-items: center; gap: .8rem; margin-bottom: 1rem;}
+.logo {display: inline-grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: 14px; font-size: 1.3rem;
+  background: linear-gradient(135deg, #1D4ED8, #0D9488);}
+.brand b {display: block; font-size: 1.2rem; font-weight: 800; letter-spacing: -0.01em; line-height: 1.1;}
+.brand small {opacity: .7; font-weight: 600;}
+.brand .bt {margin-left: auto; padding: .3rem .8rem; border-radius: 99px; font-size: .78rem; font-weight: 700;
+  border: 1px solid rgba(13,148,136,.5); background: rgba(13,148,136,.14);}
+
+/* ---------- hero ---------- */
+.hero {position: relative; overflow: hidden; border-radius: 24px; padding: 2.3rem 2.2rem 1.8rem; color: #fff;
+  background: linear-gradient(135deg, #0B1F44 0%, #12306B 55%, #1D4ED8 100%);
+  box-shadow: 0 24px 48px -26px rgba(29,78,216,.85);}
+.hero::before {content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px);
+  background-size: 30px 30px;
+  -webkit-mask-image: linear-gradient(120deg, transparent 20%, #000 100%); mask-image: linear-gradient(120deg, transparent 20%, #000 100%);}
+.hero::after {content: ""; position: absolute; right: -60px; top: -60px; width: 260px; height: 260px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(94,234,212,.45), transparent 65%); pointer-events: none;}
+.hero > * {position: relative; z-index: 1;}
+.tag {display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .8rem; border-radius: 99px; font-size: .78rem; font-weight: 700;
+  background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.28); margin-bottom: .9rem;}
+.tag i {width: 8px; height: 8px; border-radius: 50%; background: #5EEAD4; display: inline-block;}
+.hero h1 {color: #fff !important; font-size: 2.6rem; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 .5rem; padding: 0; line-height: 1.1;}
+.hero p {color: #fff !important; margin: 0; opacity: .88; max-width: 36rem; line-height: 1.6; font-size: 1.05rem;}
+.ecg {width: 100%; max-width: 460px; height: 44px; margin-top: 1.2rem; display: block;}
+.ecg path {fill: none; stroke: #5EEAD4; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 900; stroke-dashoffset: 900; animation: draw 2.4s ease-out forwards;}
+@keyframes draw {to {stroke-dashoffset: 0;}}
+@media (prefers-reduced-motion: reduce) {.ecg path {animation: none; stroke-dashoffset: 0;}}
+
+.chips {display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0 .1rem;}
+.chip {padding: .4rem .95rem; border-radius: 99px; font-weight: 700; font-size: .82rem; color: #fff;}
+.c1 {background: linear-gradient(90deg, #2563EB, #06B6D4);}
+.c2 {background: linear-gradient(90deg, #E11D48, #F97316);}
+.c3 {background: rgba(128,128,128,.35);}
+
+/* ---------- quotes ---------- */
+.quote {margin: 1rem 0 .5rem; padding: .9rem 1.2rem .95rem 1.4rem; border-radius: 14px; border-left: 5px solid #2563EB;
+  background: linear-gradient(120deg, rgba(37,99,235,.12), rgba(13,148,136,.12));
+  font-style: italic; line-height: 1.5; font-size: 1.02rem;}
+.quote small {display: block; font-style: normal; opacity: .7; margin-top: .3rem; font-size: .85rem; font-weight: 600;}
+
+/* ---------- step navigation (tabs) and inputs ---------- */
+.help {margin: .2rem 0 .8rem; font-size: .9rem; opacity: .78; line-height: 1.5;}
+.sec {display: flex; align-items: center; gap: .5rem; margin: 1.1rem 0 .5rem; font-weight: 800; font-size: 1.05rem;}
+.sec::after {content: ""; flex: 1; height: 1px; background: rgba(128,128,128,.3);}
+.notice {margin: .2rem 0 1rem; padding: .85rem 1rem; border-radius: 14px; font-size: .9rem; line-height: 1.5;
+  border: 1px solid rgba(37,99,235,.35); background: rgba(37,99,235,.10);}
+.notice b {display: block; margin-bottom: .15rem;}
+.stTabs [data-baseweb="tab-panel"] {margin-top: .8rem; padding: 1rem 1.2rem .6rem; border-radius: 18px;
+  border: 1px solid rgba(37,99,235,.25); background: rgba(37,99,235,.05);}
+.bmi {display: inline-block; margin: .1rem 0 .4rem; padding: .35rem .8rem; border-radius: 99px; font-weight: 700; font-size: .88rem;
+  background: rgba(37,99,235,.14); border: 1px solid rgba(37,99,235,.35);}
+
+
+/* ---------- results dashboard ---------- */
+.section-title {font-size: 1.3rem; font-weight: 800; margin: 2.4rem 0 .3rem; letter-spacing: -0.01em; display: flex; align-items: center; gap: .6rem;}
+.section-title::before {content: ""; width: 5px; height: 1.3rem; border-radius: 4px; background: linear-gradient(180deg, #1D4ED8, #0D9488);}
+.section-sub {margin: 0 0 1rem; opacity: .72; font-size: .92rem; line-height: 1.5;}
+.overall {display: flex; align-items: center; gap: 1rem; padding: 1.3rem 1.4rem; border-radius: 20px; border-left: 8px solid var(--c);
+  background: rgba(128,128,128,.12); background: color-mix(in srgb, var(--c) 15%, transparent);}
+.overall .big {font-size: 2.3rem; line-height: 1;}
+.overall h3 {margin: 0; padding: 0; font-size: 1.35rem; font-weight: 800; line-height: 1.25;}
+.overall p {margin: .3rem 0 0; opacity: .85; line-height: 1.5;}
+.overall small {display: block; margin-top: .45rem; font-weight: 700; opacity: .75;}
+.assume {margin-top: .8rem; padding: .7rem 1rem; border-radius: 12px; font-size: .88rem; line-height: 1.5;
+  border: 1px dashed rgba(217,119,6,.6); background: rgba(217,119,6,.10);}
+.rgrid {display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem;}
+.rcard {position: relative; overflow: hidden; padding: 1.5rem 1.3rem 1.3rem; border-radius: 22px; border: 1px solid rgba(128,128,128,.25);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--g1) 11%, transparent), color-mix(in srgb, var(--g2) 6%, transparent));
+  box-shadow: 0 16px 34px -24px var(--g1);}
+.rcard::before {content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px; background: linear-gradient(90deg, var(--g1), var(--g2));}
+.rcard.d, .food.d, .fcard.d {--g1: #2563EB; --g2: #06B6D4;}
+.rcard.h, .food.h, .fcard.h {--g1: #E11D48; --g2: #F97316;}
+.rhead {display: flex; align-items: center; gap: .7rem; margin-bottom: 1rem;}
+.ico {display: inline-grid; place-items: center; width: 2.3rem; height: 2.3rem; border-radius: 12px; font-size: 1.1rem;
+  background: linear-gradient(135deg, var(--g1), var(--g2));}
+.rtitle {font-weight: 800; font-size: 1.08rem; line-height: 1.1;}
+.rsub {font-size: .8rem; opacity: .65; margin-top: .15rem;}
+.pill {margin-left: auto; padding: .28rem .75rem; border-radius: 99px; font-size: .78rem; font-weight: 800; color: var(--c);
+  background: rgba(128,128,128,.15); background: color-mix(in srgb, var(--c) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);}
+.ring {position: relative; width: 156px; height: 156px; margin: .2rem auto .7rem;}
+.ring::before {content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(var(--c) calc(var(--p) * 1%), rgba(128,128,128,.25) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 15px), #000 calc(100% - 14px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 15px), #000 calc(100% - 14px));}
+.ringtxt {position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;}
+.ringtxt b {font-size: 2.2rem; font-weight: 800; line-height: 1;}
+.ringtxt span {font-size: .78rem; font-weight: 700; margin-top: .25rem; opacity: .7;}
+.lvl {text-align: center; font-size: 1.5rem; font-weight: 800; color: var(--c); margin-bottom: .2rem;}
+.rtext {text-align: center; font-size: .92rem; line-height: 1.45; opacity: .85; font-weight: 600;}
+
+.panel {border: 1px solid rgba(37,99,235,.28); border-radius: 20px; padding: 1.25rem 1.35rem;
+  background: linear-gradient(135deg, rgba(37,99,235,.09), rgba(13,148,136,.09));}
+.panel p {margin: 0 0 1rem; line-height: 1.55;}
+.barrow {display: grid; grid-template-columns: 10rem 1fr 3.2rem; align-items: center; gap: .7rem; margin: .55rem 0;}
+.barl {font-size: .9rem; opacity: .9; font-weight: 600;}
+.barv {font-weight: 800; text-align: right; font-size: .92rem;}
+.track {height: 12px; border-radius: 99px; background: rgba(128,128,128,.25); overflow: hidden;}
+.fill {height: 100%; border-radius: 99px;}
+.fgrid {display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem;}
+.fcard {border: 1px solid rgba(128,128,128,.25); border-radius: 18px; padding: 1.1rem 1.2rem; background: rgba(128,128,128,.06);}
+.fcard h4 {margin: 0 0 .2rem; font-size: 1rem; font-weight: 800;}
+.fcard small {display: block; opacity: .65; margin-bottom: .5rem;}
+.fcard.static .fill {background: linear-gradient(90deg, var(--g1), var(--g2));}
+.sens {width: 100%; border-collapse: collapse; margin-top: .4rem; font-size: .92rem;}
+.sens th, .sens td {padding: .55rem .7rem; text-align: left; border-bottom: 1px solid rgba(128,128,128,.25);}
+.sens th {font-size: .78rem; opacity: .7; text-transform: none;}
+.sens tr.you td:first-child::after {content: " (your input)"; opacity: .65; font-weight: 600;}
+@media (max-width: 560px) {.barrow {grid-template-columns: 1fr 3.2rem;} .barl {grid-column: 1 / -1;}}
+
+.habits {display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem; margin-top: .9rem;}
+.habit {padding: .8rem 1rem; border-radius: 14px; background: rgba(128,128,128,.10); font-size: .9rem; line-height: 1.45;}
+.habit b {display: block; margin-bottom: .1rem;}
+.focus {display: flex; gap: .8rem; align-items: flex-start; margin: .55rem 0; line-height: 1.5;}
+.focus .e {font-size: 1.4rem; line-height: 1.2;}
+.focus b {display: block;}
+.tip {margin-top: .9rem; padding: .7rem .9rem; border-radius: 12px; font-size: .88rem; line-height: 1.45; background: rgba(128,128,128,.12);}
+.tip b {display: block; font-size: .78rem; opacity: .7; margin-bottom: .15rem;}
+
+/* ---------- nutrition guide ---------- */
+.plate {display: flex; align-items: center; gap: 1.4rem; flex-wrap: wrap; padding: 1.1rem 1.3rem; margin-bottom: 1rem; border-radius: 18px;
+  border: 1px solid rgba(128,128,128,.25); background: rgba(128,128,128,.07);}
+.disc {flex: none; width: 118px; height: 118px; border-radius: 50%; border: 6px solid rgba(128,128,128,.35);
+  background: conic-gradient(#16A34A 0 50%, #F59E0B 0 75%, #2563EB 0 100%);}
+.plate ul {list-style: none; margin: 0; padding: 0; flex: 1 1 220px;}
+.plate li {display: flex; align-items: center; gap: .6rem; margin: .35rem 0; font-size: .93rem; line-height: 1.35; font-weight: 600;}
+.plate li i {flex: none; width: 14px; height: 14px; border-radius: 4px;}
+.plate h4 {margin: 0 0 .4rem; font-size: 1rem; font-weight: 800;}
+.fhead {display: flex; align-items: center; gap: .7rem; margin: .2rem 0 .6rem; padding: .7rem .9rem; border-radius: 14px;
+  background: linear-gradient(120deg, color-mix(in srgb, var(--g1) 18%, transparent), color-mix(in srgb, var(--g2) 10%, transparent));
+  border: 1px solid rgba(128,128,128,.25);}
+
+.note {margin-top: 1.3rem; font-size: .84rem; opacity: .68; line-height: 1.5;}
+.foot {margin-top: 2.4rem; padding-top: 1.1rem; border-top: 1px solid rgba(128,128,128,.25); text-align: center; font-size: .8rem; opacity: .65; line-height: 1.6;}
+
+.stTabs [data-baseweb="tab"] {font-weight: 700; font-size: 1rem;}
+div[data-testid="stButton"], div[data-testid="stDownloadButton"] {width: 100%;}
+div[data-testid="stButton"] button, div[data-testid="stDownloadButton"] button {
+  width: 100%; border-radius: 12px; font-weight: 800; padding: .8rem 1rem; font-size: 1.06rem; transition: transform .15s ease, box-shadow .15s ease;}
+div[data-testid="stButton"] button[kind="primary"], div[data-testid="stButton"] button[data-testid="stBaseButton-primary"] {
+  background-image: linear-gradient(100deg, #1D4ED8, #0D9488); background-color: #1D4ED8; color: #fff; border: none;
+  box-shadow: 0 14px 28px -14px rgba(29,78,216,.9);}
+div[data-testid="stButton"] button[kind="primary"]:hover, div[data-testid="stButton"] button[data-testid="stBaseButton-primary"]:hover {
+  transform: translateY(-2px); color: #fff; box-shadow: 0 18px 32px -14px rgba(13,148,136,.9);}
+.rangetxt {text-align: center; font-size: .85rem; font-weight: 700; opacity: .85; margin-top: .2rem;}
+.rangebar {position: relative; height: 10px; border-radius: 99px; background: rgba(128,128,128,.25); margin: .5rem auto 1.1rem; max-width: 260px;}
+.rangebar .seg {position: absolute; top: 0; bottom: 0; border-radius: 99px; background: var(--c); opacity: .6;}
+.rangebar .mark {position: absolute; top: -4px; width: 4px; height: 18px; border-radius: 2px; background: #fff; transform: translateX(-50%); box-shadow: 0 0 0 1px rgba(0,0,0,.55);}
+.urgent {margin-top: 1rem; padding: 1rem 1.2rem; border-radius: 16px; border: 1px solid rgba(220,38,38,.5); background: rgba(220,38,38,.10); font-size: .92rem; line-height: 1.55;}
+.urgent b {display: block; margin-bottom: .2rem;}
+.alert {margin-top: .8rem; padding: .7rem 1rem; border-radius: 12px; font-size: .9rem; line-height: 1.5; font-weight: 700; border: 1px solid rgba(220,38,38,.5); background: rgba(220,38,38,.12);}
+.caution {margin-top: .8rem; padding: .7rem 1rem; border-radius: 12px; font-size: .88rem; line-height: 1.5; border: 1px dashed rgba(37,99,235,.6); background: rgba(37,99,235,.10);}
+.mgrid {display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .8rem; margin: .4rem 0 1rem;}
+.mtile {padding: 1rem 1rem; border-radius: 16px; border: 1px solid rgba(128,128,128,.25); background: rgba(128,128,128,.07); text-align: center;}
+.mtile b {display: block; font-size: 1.6rem; font-weight: 800; line-height: 1.1; background: linear-gradient(100deg, #2563EB, #0D9488); -webkit-background-clip: text; background-clip: text; color: transparent;}
+.mtile span {font-size: .8rem; opacity: .75; font-weight: 600;}
+.cm {border-collapse: collapse; margin: .4rem 0 1rem; font-size: .92rem;}
+.cm th, .cm td {padding: .6rem 1rem; border: 1px solid rgba(128,128,128,.3); text-align: center;}
+.cm th {font-size: .8rem; opacity: .75;}
+.cm td b {font-size: 1.2rem;}
+</style>
+"""
 st.markdown(CSS, unsafe_allow_html=True)
+
+SHOT_CSS = """
+<style>
+.block-container {max-width: 960px; padding-top: 2.4rem;}
+.c0 {background: linear-gradient(90deg, #1D4ED8, #0D9488);}
+.steps {display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: .8rem; margin: 1.2rem 0 .4rem;}
+.step {display: flex; align-items: center; gap: .75rem; padding: .85rem 1.1rem; border-radius: 16px;
+  border: 1px solid rgba(128,128,128,.25); background: rgba(128,128,128,.07);}
+.step b {display: inline-grid; place-items: center; flex: none; width: 2.1rem; height: 2.1rem; border-radius: 50%; color: #fff;
+  background: linear-gradient(135deg, #1D4ED8, #0D9488);}
+.step span {font-weight: 700; font-size: .95rem; line-height: 1.3;}
+.quote {margin: 1rem 0 .6rem; padding: 1rem 1.2rem 1.05rem 1.4rem; border-radius: 14px; border-left: 5px solid #2563EB;
+  background: linear-gradient(120deg, rgba(37,99,235,.14), rgba(13,148,136,.14)); font-style: italic; font-size: 1.03rem;}
+.quote small {margin-top: .3rem;}
+.help {margin: .2rem 0 .9rem;}
+.stTabs [data-baseweb="tab-panel"] {background: transparent; border: none; padding: .5rem 0 0; margin-top: .6rem;}
+div[data-testid="stExpander"] {border: 1px solid rgba(128,128,128,.28); border-radius: 12px; background: transparent; margin-top: .8rem;}
+div[data-testid="stExpander"] summary {font-weight: 600;}
+.st-key-check, .st-key-check div[data-testid="stButton"] {width: auto;}
+.st-key-check button {width: auto !important; padding: .85rem 1.7rem !important;}
+.section-title {margin: 2.2rem 0 .8rem;}
+.cmp {width: 100%; border-collapse: collapse; margin: .4rem 0 .8rem; font-size: .9rem;}
+.cmp th, .cmp td {padding: .5rem .7rem; text-align: left; border-bottom: 1px solid rgba(128,128,128,.25); white-space: nowrap;}
+.cmp th {font-size: .78rem; opacity: .7;}
+.cmp tr.act td {background: rgba(37,99,235,.12); font-weight: 700;}
+</style>
+"""
+st.markdown(SHOT_CSS, unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ models (trained when the app starts)
-SCORING = {"Accuracy": "accuracy", "Precision": "precision", "Recall": "recall", "F1 score": "f1", "ROC-AUC": "roc_auc"}
-RF_NAME = "Random Forest (used by this app)"
-
-
-def compare_models(X, y, rf_factory):
-    """5-fold cross-validation of three models on the same folds. Only the Random Forest is used for scores."""
-    folds = StratifiedKFold(5, shuffle=True, random_state=42)
-    candidates = {
-        RF_NAME: rf_factory(),
-        "Gradient Boosting": HistGradientBoostingClassifier(max_iter=150, learning_rate=0.05, max_depth=3, random_state=42),
-        "Logistic Regression": make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(max_iter=1000)),
-    }
-    rows = []
-    for name, mdl in candidates.items():
-        res = cross_validate(mdl, X, y, cv=folds, scoring=SCORING)
-        rows.append({"Model": name, **{k: float(res[f"test_{k}"].mean()) for k in SCORING}})
-    return rows
+def make_model(kind, seed=42, small=False):
+    imputer = SimpleImputer(strategy="median")
+    if kind == "Random Forest":
+        return make_pipeline(imputer, RandomForestClassifier(n_estimators=60 if small else 200, random_state=seed))
+    if kind == "Gradient Boosting":
+        return make_pipeline(imputer, HistGradientBoostingClassifier(
+            max_iter=100 if small else 150, learning_rate=0.06, max_depth=3, random_state=seed))
+    return make_pipeline(imputer, StandardScaler(), LogisticRegression(max_iter=2000))
 
 
 def build(X, y):
     Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
+    # Compare all candidate models with 5-fold cross-validation (imputation happens inside each fold).
+    cv = StratifiedKFold(5, shuffle=True, random_state=42)
+    scoring = {"Accuracy": "accuracy", "Precision": "precision", "Recall": "recall", "F1 score": "f1", "ROC-AUC": "roc_auc"}
+    rows = {}
+    for kind in MODEL_NAMES:
+        r = cross_validate(make_model(kind), X, y, cv=cv, scoring=scoring)
+        rows[kind] = {k: float(np.mean(r[f"test_{k}"])) for k in scoring}
+    comparison = pd.DataFrame(rows).T
+    best = comparison["ROC-AUC"].idxmax()
+    active = ACTIVE_MODEL if ACTIVE_MODEL in MODEL_NAMES else best
 
-    def new_model(trees=200, seed=42):
-        return make_pipeline(SimpleImputer(strategy="median"), RandomForestClassifier(n_estimators=trees, random_state=seed))
-
-    model = new_model().fit(Xtr, ytr)
+    model = make_model(active).fit(Xtr, ytr)
     pred, prob = model.predict(Xte), model.predict_proba(Xte)[:, 1]
     tn, fp, fn, tp = confusion_matrix(yte, pred).ravel()
-    compare = compare_models(X, y, new_model)
-    cv = compare[0]["Accuracy"]  # Random Forest 5-fold CV accuracy (same value as before)
-    rng = np.random.default_rng(42)  # 20 smaller forests on resampled data, used for the likely score range
+    if active == "Random Forest":
+        imp = model[-1].feature_importances_
+    else:  # permutation importance works with any model
+        imp = np.clip(permutation_importance(model, Xte, yte, n_repeats=5, random_state=42, scoring="roc_auc").importances_mean, 0, None)
+    imp = pd.Series(imp, index=X.columns)
+    imp = (imp / imp.sum() if imp.sum() > 0 else imp).sort_values(ascending=False)
+    rng = np.random.default_rng(42)  # 20 smaller models on resampled data, used for the likely score range
     boots = []
     for i in range(20):
         idx = rng.integers(0, len(Xtr), len(Xtr))
-        boots.append(new_model(60, i).fit(Xtr.iloc[idx], ytr.iloc[idx]))
+        boots.append(make_model(active, i, small=True).fit(Xtr.iloc[idx], ytr.iloc[idx]))
     return {
+        "name": active, "best": best, "comparison": comparison,
         "model": model, "boots": boots, "features": list(X.columns),
-        "medians": pd.Series(model[0].statistics_, index=X.columns),
-        "importance": pd.Series(model[-1].feature_importances_, index=X.columns).sort_values(ascending=False),
+        "medians": pd.Series(model[0].statistics_, index=X.columns), "importance": imp,
         "metrics": {"Accuracy": accuracy_score(yte, pred), "Precision": precision_score(yte, pred),
                     "Recall": recall_score(yte, pred), "F1 score": f1_score(yte, pred),
-                    "ROC-AUC": roc_auc_score(yte, prob), "5-fold CV accuracy": cv},
-        "cm": (tn, fp, fn, tp), "n": len(X), "n_test": len(yte), "pos_rate": float(y.mean()), "compare": compare,
+                    "ROC-AUC": roc_auc_score(yte, prob), "5-fold CV accuracy": float(comparison.loc[active, "Accuracy"])},
+        "cm": (tn, fp, fn, tp), "n": len(X), "n_test": len(yte), "pos_rate": float(y.mean()),
     }
 
 
-@st.cache_resource(show_spinner="Training the Random Forest models...")
+@st.cache_resource(show_spinner="Training and comparing the models...")
 def load_models():
     base, out = Path(__file__).parent, {}
     for name, fname, feats, target in (("diabetes", "diabetes.csv", D_FEATURES, "Outcome"),
@@ -221,6 +436,8 @@ if isinstance(M, str):
     st.markdown(f'<div class="notice"><b>Dataset problem</b>{msg}</div>', unsafe_allow_html=True)
     st.stop()
 DM, HM = M["diabetes"], M["heart"]
+MODEL_LABEL = DM["name"] if DM["name"] == HM["name"] else "the best model for each disease"
+ABOUT_TXT = " ".join(dict.fromkeys(ABOUT[e["name"]] for e in (DM, HM)))
 
 
 # ------------------------------------------------------------------ helpers
@@ -235,10 +452,9 @@ def quote_html(text, author):
 def result_card(title, p, lo, hi, kind, icon, key):
     score, lvl = round(p * 100), level(p)
     return (f'<div class="rcard {kind}"><div class="rhead"><span class="ico">{icon}</span>'
-            f'<div><div class="rtitle">{title}</div><div class="rsub">Model score</div></div>'
+            f'<div><div class="rtitle">{title}</div><div class="rsub">Risk score (out of 100)</div></div>'
             f'<span class="pill" style="--c:{COLORS[lvl]}">{lvl}</span></div>'
-            f'<div class="ring" style="--p:{score};--c:{COLORS[lvl]}"><div class="ringtxt"><b>{score}</b><span>out of 100</span></div></div>'
-            f'<div class="lvl" style="--c:{COLORS[lvl]}">{lvl} risk category</div>'
+            f'<div class="ring" style="--p:{score};--c:{COLORS[lvl]}"><div class="ringtxt"><b>{score}</b><span>{lvl} risk</span></div></div>'
             f'<div class="rangetxt">Likely range: {round(lo * 100)} to {round(hi * 100)}</div>'
             f'<div class="rangebar" style="--c:{COLORS[lvl]}"><div class="seg" style="left:{lo * 100:.0f}%;width:{max((hi - lo) * 100, 2):.0f}%"></div>'
             f'<div class="mark" style="left:{score}%"></div></div>'
@@ -335,10 +551,23 @@ def with_unknown(col, label, mn, mx, key, help=None):
     return (np.nan, True) if unknown else (val, False)
 
 
+def comparison_html(entry):
+    cmp_ = entry["comparison"]
+    best = cmp_["ROC-AUC"].idxmax()
+    head = "".join(f"<th>{c}</th>" for c in cmp_.columns)
+    rows = ""
+    for name, r in cmp_.iterrows():
+        tags = (" (in use)" if name == entry["name"] else "") + (" (best ROC-AUC)" if name == best else "")
+        rows += (f'<tr class="{"act" if name == entry["name"] else ""}"><td>{name}{tags}</td>'
+                 + "".join(f"<td>{v * 100:.1f}%</td>" for v in r) + "</tr>")
+    return f'<div style="overflow-x:auto"><table class="cmp"><tr><th>Model</th>{head}</tr>{rows}</table></div>'
+
+
 def metrics_block(title, entry):
     m = entry["metrics"]
     tn, fp, fn, tp = entry["cm"]
     st.markdown(f'<div class="sec">{title}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="help"><b>Model in use: {entry["name"]}</b>. Held-out test results:</div>', unsafe_allow_html=True)
     st.markdown('<div class="mgrid">' + "".join(
         f'<div class="mtile"><b>{v * 100:.0f}%</b><span>{k}</span></div>' for k, v in m.items()) + '</div>',
         unsafe_allow_html=True)
@@ -350,23 +579,8 @@ def metrics_block(title, entry):
         f'<div class="help"><b>Recall</b>: {tp} of {tp + fn} real cases caught. <b>Precision</b>: {tp} of {tp + fp} flagged '
         f'people really had it. Based on {entry["n"]} records ({entry["pos_rate"] * 100:.0f}% positive), with {entry["n_test"]} '
         'held out for testing.</div>', unsafe_allow_html=True)
-
-
-def compare_block(title, entry):
-    rows, keys = entry["compare"], list(SCORING)
-    best = {k: max(r[k] for r in rows) for k in keys}
-    head = "<tr><th>Model</th>" + "".join(f"<th>{k}</th>" for k in keys) + "</tr>"
-    body = "".join("<tr><th style='text-align:left'>" + r["Model"] + "</th>" + "".join(
-        f"<td><b>{r[k] * 100:.1f}%</b></td>" if r[k] == best[k] else f"<td>{r[k] * 100:.1f}%</td>" for k in keys) + "</tr>"
-        for r in rows)
-    def tops(k):  # all models within 0.05 points of the best (ties are shown, not hidden)
-        return " and ".join(r["Model"] for r in rows if best[k] - r[k] < 0.0005)
-    st.markdown(f'<div class="sec">{title}</div><table class="cm">{head}{body}</table>', unsafe_allow_html=True)
-    st.markdown(
-        f'<div class="help">Bold = best in that column. Best ROC-AUC: <b>{tops("ROC-AUC")}</b> ({best["ROC-AUC"]:.3f}). '
-        f'Best recall: <b>{tops("Recall")}</b> ({best["Recall"] * 100:.0f}%). With only {entry["n"]} records, gaps of a few '
-        'points are within normal variation, so treat this table as a check, not a winner announcement. '
-        'The scores in this app still come from the Random Forest.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec" style="font-size:.95rem">Model comparison (5-fold cross-validation)</div>', unsafe_allow_html=True)
+    st.markdown(comparison_html(entry), unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ state, callbacks
@@ -428,7 +642,6 @@ BRAND = ('<div class="brand"><span class="logo">🩺</span><div><b>Disease Risk 
 
 if st.session_state.get("view") == "results" and "saved" in st.session_state:
     # ============================================================== RESULTS VIEW
-    st.markdown(BRAND, unsafe_allow_html=True)
     if st.session_state.pop("scroll_top", False):
         components.html(
             "<script>const d = window.parent.document;"
@@ -483,21 +696,11 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         whatif = predict(DM, {**d_vals, "BMI": 24.9}) if bmi > 24.9 else None
 
     lvl_d, lvl_h = level(p_d), level(p_h)
-    # Make the latest assessment available to the optional history module.
-    st.session_state["hg_latest_record"] = {
-        "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
-        "age": int(age), "bmi": float(bmi),
-        "systolic": None if pd.isna(sbp) else float(sbp),
-        "diastolic": None if pd.isna(dbp) else float(dbp),
-        "glucose": None if pd.isna(fasting) else float(fasting),
-        "cholesterol": None if pd.isna(chol) else float(chol),
-        "diabetes_score": float(p_d), "heart_score": float(p_h),
-    }
     tone = max(lvl_d, lvl_h, key=lambda x: ORDER[x])
     icon, head, sub = HEADLINE[tone]
     assumed_txt = ", ".join(assumed)
 
-    st.markdown('<div class="section-title">Your screening results</div>'
+    st.markdown('<div class="section-title">Your results</div>'
                 '<div class="section-sub">Based on the health information you entered.</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="overall" style="--c:{COLORS[tone]}"><div class="big">{icon}</div><div><h3>{head}</h3>'
                 f'<p>{sub}</p><small>Diabetes: {lvl_d} · Heart disease: {lvl_h}</small></div></div>', unsafe_allow_html=True)
@@ -516,25 +719,6 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
     st.markdown('<div class="note">The likely range comes from 20 models trained on resampled versions of the data. It shows how '
                 'much the score depends on the data. It is not a medical confidence interval.</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="section-title">What influenced your result?</div>'
-                '<div class="section-sub">We swapped each of your values for the typical value in the data and measured how '
-                'the model score changed. These explanations come from the trained Random Forest models.</div>',
-                unsafe_allow_html=True)
-    st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}'
-                f'{drivers_card("Heart disease score", "h", drv_h)}</div>', unsafe_allow_html=True)
-
-    # Explain my result: the AI (optional) can only get scores by running the models above as tools.
-    tools_impl = make_tools({"diabetes": DM, "heart": HM}, {"diabetes": d_vals, "heart": h_vals}, predict, drivers, level)
-    allowed_scores = {round(x * 100) for x in (p_d, p_h, lo_d, hi_d, lo_h, hi_h, p_lo, p_hi)}
-    if whatif is not None:
-        allowed_scores.add(round(whatif * 100))
-    offline_text = (template_explanation("Diabetes", p_d, lvl_d, lo_d, hi_d, drv_d) + "<br><br>"
-                    + template_explanation("Heart disease", p_h, lvl_h, lo_h, hi_h, drv_h)
-                    + ("<br><br>Typical values were used for: " + assumed_txt + ", so treat this as a rough guide." if assumed else "")
-                    + "<br><br>These are model scores from small datasets, not probabilities or a diagnosis. Please see a doctor "
-                      "for proper testing.")
-    render_explain(tools_impl, build_context(d_vals, h_vals, assumed, sex), allowed_scores, offline_text)
-
     delta_pts = round(p_hi * 100) - round(p_lo * 100)
     if delta_pts > 0:
         reading = f"For this profile, the heart score is about {delta_pts} points higher with high blood sugar."
@@ -542,7 +726,7 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         reading = "For this profile, the heart score is not higher with high blood sugar."
     else:
         reading = "For this profile, blood sugar makes little difference to the heart score."
-    st.markdown('<div class="section-title">Model sensitivity: blood sugar and heart score</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Does blood sugar affect your heart risk?</div>', unsafe_allow_html=True)
     st.markdown(
         '<div class="panel"><p>We compare two inputs while keeping everything else you entered the same, to show how the heart '
         f'model responds to fasting blood sugar. {reading} This compares model outputs. It is not proof that one condition '
@@ -550,16 +734,24 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         f'<tr class="{"you" if fbs_flag == 0 else ""}"><td>Baseline</td><td>120 mg/dL or below</td><td>{round(p_lo * 100)} / 100</td><td>-</td></tr>'
         f'<tr class="{"you" if fbs_flag == 1 else ""}"><td>Modified</td><td>Above 120 mg/dL</td><td>{round(p_hi * 100)} / 100</td><td>{delta_pts:+d} points</td></tr></table>'
         f'{bar("Normal blood sugar", p_lo)}{bar("High blood sugar", p_hi)}</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">What influenced your result?</div>'
+                '<div class="section-sub">We swapped each of your values for the typical value in the data and measured how '
+                'the model score changed. These explanations come from the trained models.</div>',
+                unsafe_allow_html=True)
+    st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}'
+                f'{drivers_card("Heart disease score", "h", drv_h)}</div>', unsafe_allow_html=True)
+
     if whatif is not None:
         base_pts, alt_pts = round(p_d * 100), round(whatif * 100)
-        st.markdown('<div class="section-title">Model sensitivity: body weight and diabetes score</div>', unsafe_allow_html=True)
-        st.markdown(
-            '<div class="panel"><p>We change only your BMI to the upper end of the healthy range (24.9). This compares model '
-            'outputs. It is not a promise of what weight loss would do for you.</p><table class="sens"><tr><th>Scenario</th>'
-            '<th>BMI</th><th>Diabetes model score</th><th>Change</th></tr>'
-            f'<tr><td>Your input</td><td>{bmi}</td><td>{base_pts} / 100</td><td>-</td></tr>'
-            f'<tr><td>BMI at 24.9</td><td>24.9</td><td>{alt_pts} / 100</td><td>{alt_pts - base_pts:+d} points</td></tr></table></div>',
-            unsafe_allow_html=True)
+        with st.expander("⚖️ Body weight and diabetes score: model sensitivity"):
+            st.markdown(
+                '<div class="panel"><p>We change only your BMI to the upper end of the healthy range (24.9). This compares model '
+                'outputs. It is not a promise of what weight loss would do for you.</p><table class="sens"><tr><th>Scenario</th>'
+                '<th>BMI</th><th>Diabetes model score</th><th>Change</th></tr>'
+                f'<tr><td>Your input</td><td>{bmi}</td><td>{base_pts} / 100</td><td>-</td></tr>'
+                f'<tr><td>BMI at 24.9</td><td>24.9</td><td>{alt_pts} / 100</td><td>{alt_pts - base_pts:+d} points</td></tr></table></div>',
+                unsafe_allow_html=True)
+
 
     focus = []
     if ORDER[lvl_d] >= 1 or (not pd.isna(glucose) and glucose >= 140) or (not pd.isna(fasting) and fasting > 120):
@@ -570,7 +762,7 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
         focus.append(("🥗", "Keep it balanced", "Keep eating a mix of vegetables, whole grains, protein and fruit, and limit sweets and fried food."))
     if not pd.isna(dpf) and dpf > float(DM["medians"]["DiabetesPedigreeFunction"]):
         focus.append(("👪", "Family history", "Diabetes in your family can raise your risk, so regular blood sugar checks are a good habit."))
-    st.markdown('<div class="section-title">Health recommendations</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Your food focus</div>', unsafe_allow_html=True)
     st.markdown('<div class="panel">' + "".join(
         f'<div class="focus"><span class="e">{e}</span><div><b>{t}</b>{d}</div></div>' for e, t, d in focus)
         + '<div class="habits">'
@@ -578,7 +770,7 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
           '<div class="habit"><b>🚭 Avoid tobacco</b>Smoking raises heart risk. Ask for help if you want to quit.</div>'
           '<div class="habit"><b>😴 Sleep well</b>Most adults need about 7 to 9 hours of sleep.</div>'
           '<div class="habit"><b>🩺 Regular check-ups</b>Check blood pressure, sugar and cholesterol regularly.</div></div>'
-          '<div class="note" style="margin-top:.8rem">Open <b>← Edit my answers</b> and then the <b>④ Nutrition guide</b> tab for the full food list.</div></div>',
+          '<div class="note" style="margin-top:.8rem">Open <b>← Edit my answers</b> and then the <b>4 · Food guide</b> tab for the full food list.</div></div>',
         unsafe_allow_html=True)
     st.markdown('<div class="urgent"><b>Call emergency services (112 in India) right away for:</b>chest pain or pressure, pain '
                 'spreading to the arm, jaw or back, shortness of breath, cold sweat or fainting.</div>'
@@ -586,10 +778,10 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
                 'with frequent urination and unexplained weight loss, nausea or vomiting, fruity-smelling breath, confusion or '
                 'unusual drowsiness, or worsening blurred vision.</div>', unsafe_allow_html=True)
 
-    with st.expander("How do the models work?"):
+    with st.expander("Curious how the model decides?"):
         st.markdown(f'<div class="fgrid">{importance_card("Diabetes model", "d", DM)}'
                     f'{importance_card("Heart model", "h", HM)}</div>', unsafe_allow_html=True)
-        st.caption("A Random Forest combines many decision trees. See the Model performance tab for how well each does on test data.")
+        st.caption(ABOUT_TXT + " See the Model performance tab for how well each does on test data.")
 
     summary = (
         "DISEASE RISK PREDICTION - SCREENING SUMMARY\n\n"
@@ -610,7 +802,7 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
     with b3:
         st.button("Start over", on_click=reset_form, key="start_over")
     st.markdown(quote_html(*RESULT_QUOTES[tone]), unsafe_allow_html=True)
-    st.markdown('<div class="note">This is an educational screening score from Random Forest models, not a diagnosis and not '
+    st.markdown('<div class="note">This is an educational screening score from machine learning models, not a diagnosis and not '
                 'the exact chance of getting a disease. The diabetes and heart models are trained on separate datasets, so the '
                 'blood sugar comparison shows an association the models learned, not proof of cause. Please consult a doctor '
                 'for medical advice.</div>', unsafe_allow_html=True)
@@ -618,37 +810,38 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
 else:
     # ============================================================== FORM VIEW
     st.markdown(
-        BRAND +
-        '<div class="hero"><span class="tag"><i></i>AI-powered health screening</span>'
-        '<h1>Understand your health. Take action early.</h1>'
-        '<p>Answer a few health questions to explore your estimated diabetes and heart disease risk.</p>'
+        '<div class="hero"><span class="tag"><i></i>Free health risk check</span>'
+        '<h1>Check your health risk in 2 minutes</h1>'
+        '<p>Answer a few simple questions to get an easy-to-read estimate of your diabetes and heart disease risk.</p>'
         '<svg class="ecg" viewBox="0 0 420 44" preserveAspectRatio="none"><path d="M0 24 H70 L82 24 L92 8 L104 40 '
         'L114 24 H190 L202 24 L212 6 L224 42 L234 24 H310 L322 24 L332 10 L344 38 L354 24 H420"/></svg></div>'
-        '<div class="chips"><span class="chip c1">🩸 Diabetes screening</span><span class="chip c2">❤️ Heart health screening</span>'
-        '<span class="chip c3">Educational tool · Not a medical diagnosis</span></div>', unsafe_allow_html=True)
+        '<div class="chips"><span class="chip c0">🔒 No accounts or database</span><span class="chip c1">🩸 Diabetes</span>'
+        '<span class="chip c2">❤️ Heart disease</span></div>'
+        '<div class="steps"><div class="step"><b>1</b><span>Enter your details</span></div>'
+        '<div class="step"><b>2</b><span>Tap Check my risk</span></div>'
+        '<div class="step"><b>3</b><span>Read your results</span></div></div>', unsafe_allow_html=True)
     if "quote" not in st.session_state:
         st.session_state["quote"] = random.choice(QUOTES)
     st.markdown(quote_html(*st.session_state["quote"]), unsafe_allow_html=True)
-    st.markdown('<div class="sec">⚡ Try an example</div>', unsafe_allow_html=True)
-    e1, e2, e3 = st.columns([1, 1, 2])
+    st.markdown('<div class="help"><b>Try an example:</b> fill the form with sample values to see how the app works.</div>', unsafe_allow_html=True)
+    e1, e2, e3 = st.columns([1, 1, 1.4])
     e1.button("Lower-risk example", on_click=load_example, args=("low",), key="ex_low")
     e2.button("Higher-risk example", on_click=load_example, args=("high",), key="ex_high")
-    e3.markdown('<div class="help">Fills the form with sample values so you can see how the app works. '
-                'The scores come from the trained models.</div>', unsafe_allow_html=True)
     st.write("")
 
+
     tab_basic, tab_lab, tab_fam, tab_food, tab_model = st.tabs(
-        ["①  Health details", "②  Lab values", "③  Family history", "④  Nutrition guide", "⑤  Model performance"])
+        ["1 · Basic details", "2 · Lab report (optional)", "3 · Family history (optional)", "4 · Food guide", "5 · Model performance"])
 
     with tab_basic:
-        st.markdown('<div class="help">Things you can find out at home or from a quick check-up. Tick "I don\'t know" '
-                    'when you are unsure: a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
-        st.markdown('<div class="sec">👤 Personal information</div>', unsafe_allow_html=True)
-        c1, c2, c3, c4 = st.columns(4)
+        st.markdown('<div class="help">Things you can find out at home or from a quick check-up. Tick "I don\'t know" when you '
+                    'are unsure: a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
         age = c1.number_input("Age (years, 21 or older)", 21, 90, key="age")
         sex = c2.selectbox("Sex", ["Female", "Male"], key="sex")
-        height = c3.number_input("Height (cm)", 120, 220, key="height")
-        weight = c4.number_input("Weight (kg)", 30, 200, key="weight")
+        c1, c2 = st.columns(2)
+        height = c1.number_input("Height (cm)", 120, 220, key="height")
+        weight = c2.number_input("Weight (kg)", 30, 200, key="weight")
         bmi = round(weight / ((height / 100) ** 2), 1)
         st.markdown(f'<div class="bmi">Your BMI: {bmi} · {bmi_category(bmi)}</div>', unsafe_allow_html=True)
         if sex == "Female":
@@ -656,18 +849,15 @@ else:
         else:
             st.markdown('<div class="notice"><b>Note for men</b>The diabetes model was trained on records of women, so its '
                         'score may be less reliable. The heart model uses both sexes.</div>', unsafe_allow_html=True)
-
-        st.markdown('<div class="sec">🩺 Vital signs</div>', unsafe_allow_html=True)
-        c1, c2, c3 = st.columns(3)
+        c1, c2 = st.columns(2)
         with_unknown(c1, "Blood pressure: top number (mmHg)", 80, 220, "sbp", help="Systolic pressure. Typical healthy reading is around 120.")
         with_unknown(c2, "Blood pressure: bottom number (mmHg)", 30, 140, "dbp", help="Diastolic pressure. Typical healthy reading is around 80.")
-        with_unknown(c3, "Cholesterol (mg/dL)", 100, 600, "chol", help="Total cholesterol from a blood test.")
-
-        st.markdown('<div class="sec">🍬 Blood sugar</div>', unsafe_allow_html=True)
         c1, c2 = st.columns(2)
         with_unknown(c1, "Fasting blood sugar (mg/dL)", 40, 400, "fbsv",
                      help="Blood sugar after not eating for 8 hours. Above 120 counts as high for the heart model.")
-        ogtt = c2.radio("Have you had a glucose tolerance test (OGTT)?", ["No or not sure", "Yes"], key="ogtt", horizontal=True,
+        with_unknown(c2, "Cholesterol (mg/dL)", 100, 600, "chol", help="Total cholesterol from a blood test.")
+        c1, c2 = st.columns(2)
+        ogtt = c1.radio("Have you had a glucose tolerance test (OGTT)?", ["No or not sure", "Yes"], key="ogtt", horizontal=True,
                         help="A test where blood sugar is measured 2 hours after drinking a glucose solution.")
         if ogtt == "Yes":
             c2.number_input("Blood glucose 2 hours after the glucose drink (mg/dL)", 40, 300, key="glucose",
@@ -675,8 +865,6 @@ else:
         else:
             c2.caption("The diabetes model uses the 2-hour glucose tolerance test value. A fasting or random reading is a "
                        "different test, so a typical value is used and your result is marked.")
-
-        st.markdown('<div class="sec">🫀 Chest symptoms</div>', unsafe_allow_html=True)
         c1, c2 = st.columns(2)
         cp_label = c1.selectbox("Chest pain level", list(CHEST_PAIN), key="cp")
         c1.caption(f"Medical type: {CHEST_PAIN_TYPE[cp_label]}")
@@ -701,10 +889,11 @@ else:
         a.selectbox("Blocked vessels seen on scan (0 to 3)", [UNKNOWN, "0", "1", "2", "3"], key="ca")
         b.selectbox("Thalassemia blood test", [UNKNOWN] + list(THAL), key="thal")
 
+
     with tab_fam:
         st.markdown('<div class="notice"><b>Family history of diabetes</b>Diabetes in blood relatives is an input of the '
                     'diabetes model. Add the relatives you know about, <b>including relatives who do not have diabetes</b>. '
-                    'If you skip this tab, a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
+                    'If you skip this step, a typical value is used and your result is marked.</div>', unsafe_allow_html=True)
         with st.form("relative_form", clear_on_submit=True):
             c1, c2, c3 = st.columns([2, 1.3, 1.3])
             rel = c1.selectbox("Relative", list(RELATIVES))
@@ -759,31 +948,21 @@ else:
                    "have kidney disease or take medicines for diabetes or blood pressure, follow your doctor's or dietitian's advice.")
 
     with tab_model:
-        st.markdown('<div class="help">How well each Random Forest performs on records it has never seen (a held-out 20% test set). '
+        st.markdown('<div class="help">How well the model in use performs on records it has never seen (a held-out 20% test set), and how it compares with other models. '
                     'Zero readings in the diabetes data are treated as missing and filled with the training median.</div>',
                     unsafe_allow_html=True)
         metrics_block("🩸 Diabetes model", DM)
         metrics_block("❤️ Heart model", HM)
-        st.markdown('<div class="section-title">Model comparison</div>'
-                    '<div class="section-sub">The same data, the same 5 folds, three algorithms. Recall (catching real cases) and '
-                    'ROC-AUC (ranking people by risk) matter most for screening.</div>', unsafe_allow_html=True)
-        compare_block("🩸 Diabetes: 5-fold cross-validation", DM)
-        compare_block("❤️ Heart: 5-fold cross-validation", HM)
-        st.markdown('<div class="note"><b>Future scope: a larger dataset.</b> The CDC Diabetes Health Indicators dataset (UCI) has '
-                    '253,680 survey respondents and 21 features such as high blood pressure, high cholesterol, BMI, smoking and '
-                    'physical activity, so a model could work without lab values. Caveats: 2015 US self-reported survey data, '
-                    'prediabetes is grouped with diabetes, and only about 14% are positive, so class weights or threshold tuning '
-                    'would be needed. Follow the acknowledgment policy on the dataset page if you use it.</div>', unsafe_allow_html=True)
-        st.markdown('<div class="note">Limits: small datasets, specific patient groups, and scores are not exact probabilities.</div>',
+        st.markdown('<div class="note">ROC-AUC measures how well a model separates people with and without the condition, so '
+                    'the best model by that measure is marked. To switch the model in use, change <b>ACTIVE_MODEL</b> at the top of '
+                    'app.py. With small datasets, differences of a few percent can be luck. '
+                    'Limits: specific patient groups, and scores are not exact probabilities.</div>',
                     unsafe_allow_html=True)
 
     st.write("")
     st.button("Check my risk", type="primary", on_click=show_results, key="check")
 
-# Advanced modules are additive: the existing prediction workflow and model objects above stay intact.
-render_advanced(DM, HM)
-
-st.markdown('<div class="foot"><b>Disease Risk Prediction</b> · Diabetes and heart screening · Random Forest · Streamlit · v2.0<br>'
-            'B-45 · Artificial Intelligence and Data Science · HNN College of Engineering<br>'
-                        'Educational screening tool, not a medical diagnosis. Your answers are used to compute scores in this session. They leave the app '
-                'only if you tick the consent box for the optional AI explanation, or choose to save history (Supabase).</div>' , unsafe_allow_html=True)
+st.markdown(f'<div class="foot"><b>Disease Risk Prediction</b> · Diabetes and heart screening · {MODEL_LABEL} · Streamlit · v2.1<br>'
+            'B45 - Artificial Intelligence and Data Science · HNN College of Engineering<br>'
+            'Educational screening tool, not a medical diagnosis. This app has no accounts or database and does not '
+            'store your answers itself.</div>', unsafe_allow_html=True)
