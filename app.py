@@ -14,6 +14,7 @@ from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precisi
 from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from ai_agent import render_agent
 
 st.set_page_config(page_title="Disease Risk Prediction", page_icon="🩺", layout="wide")
 
@@ -739,7 +740,14 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
                 'the model score changed. These explanations come from the trained models.</div>',
                 unsafe_allow_html=True)
     st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}'
-                f'{drivers_card("Heart disease score", "h", drv_h)}</div>', unsafe_allow_html=True)
+                    render_agent({
+        "models": {"diabetes": DM, "heart": HM},
+        "vals": {"diabetes": d_vals, "heart": h_vals},
+        "scores": {"diabetes": (p_d, lo_d, hi_d), "heart": (p_h, lo_h, hi_h)},
+        "drivers": {"diabetes": drv_d, "heart": drv_h},
+        "assumed": assumed, "sex": sex, "predict": predict, "level": level,
+        "friendly": FRIENDLY, "food": FOOD,
+    })
 
     if whatif is not None:
         base_pts, alt_pts = round(p_d * 100), round(whatif * 100)
@@ -964,5 +972,5 @@ else:
 
 st.markdown(f'<div class="foot"><b>Disease Risk Prediction</b> · Diabetes and heart screening · {MODEL_LABEL} · Streamlit · v2.1<br>'
             'B45 - Artificial Intelligence and Data Science · HNN College of Engineering<br>'
-            'Educational screening tool, not a medical diagnosis. This app has no accounts or database and does not '
-            'store your answers itself.</div>', unsafe_allow_html=True)
+                        'Educational screening tool, not a medical diagnosis. This app has no accounts or database and does not store your answers. '
+            'If you tick the consent box for the AI assistant, your entered values and scores are sent to Anthropic to generate the explanation.</div>', unsafe_allow_html=True)
