@@ -149,8 +149,7 @@ GROUP_ICON = {"good": "🟢", "warn": "🟠", "bad": "🔴"}
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&display=swap');
-h1, h2, h3, p, label, button, input, textarea, li, .stTabs button {font-family: 'Manrope', system-ui, sans-serif;}
+h1, h2, h3, p, label, button, input, textarea, li, .stTabs button {font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;}
 #MainMenu, footer {visibility: hidden;}
 .stApp {
   background-image:
@@ -642,13 +641,13 @@ def reset_form():
 # ------------------------------------------------------------------ optional AI assistant (LLM agent with tools)
 AGENT_MODEL = "claude-haiku-5-5"  # can be overridden with the ANTHROPIC_MODEL secret
 MAX_QUESTIONS = 8
-SYSTEM_PROMPT = """You are the AI assistant inside the Disease Risk Prediction app. The app has two trained machine learning \
-models (diabetes and heart disease). You help the user understand THEIR screening results.
-
-Rules:
+INTRO = """You are the AI assistant inside the Disease Risk Prediction app. The app has two trained machine learning \
+models (diabetes and heart disease). You help the user understand THEIR screening results."""
+TOOL_RULES = """Rules for tools:
 - For anything about the user's results, call get_results first. Never invent, estimate or recalculate scores yourself.
 - For "what if" questions (for example a different BMI or blood pressure), call what_if and report what it returns.
-- For food questions, call get_food_guide.
+- For food questions, call get_food_guide."""
+SAFETY_RULES = """General rules:
 - Scores are model scores out of 100, not probabilities of getting a disease. Ranges show how much a score depends on the data.
 - You are not a doctor. Do not diagnose, and never give advice about medicines, insulin or doses. For medical decisions, tell the \
 user to see a doctor.
@@ -659,6 +658,8 @@ helpline or someone they trust.
 - Use plain, friendly language and keep answers short (about 150 words) unless asked for more. Reply in the language the user writes \
 in or asks for (for example English, Hindi or Kannada).
 - Stay on topic. Politely decline requests unrelated to the app or the user's health results."""
+SYSTEM_PROMPT = INTRO + "\n\n" + TOOL_RULES + "\n\n" + SAFETY_RULES
+LOCAL_PROMPT = INTRO + "\n\nYou have no tools in this mode. Use only the data given below and never invent numbers.\n\n" + SAFETY_RULES
 
 TOOLS = [
     {"name": "get_results",
@@ -744,8 +745,8 @@ def run_tool(name, args, ctx):
 def run_agent(question, history, ctx, api_key, model):
     """Tool-use loop: the assistant calls the app's own models and food guide, never computing scores itself."""
     import anthropic
-    client = anthropic.Anthropic(api_key=api_key)
-    messages = [dict(m) for m in history] + [{"role": "user", "content": question}]
+    client = anthropic.Anthropic(api_key=api_key, timeout=25.0, max_retries=1)  # fail fast when offline
+    messages = [{"role": m["role"], "content": m["content"]} for m in history] + [{"role": "user", "content": question}]
     resp = None
     for _ in range(5):
         resp = client.messages.create(model=model, max_tokens=700, system=SYSTEM_PROMPT, tools=TOOLS, messages=messages)
@@ -757,6 +758,140 @@ def run_agent(question, history, ctx, api_key, model):
         messages.append({"role": "user", "content": results})
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     return text or "Sorry, I could not produce an answer. Please try again."
+
+
+OLLAMA_URL = "http://localhost:11434"
+EMERGENCY_WORDS = ("chest pain", "chest pressure", "breath", "faint", "unconscious", "confus", "vomit", "fruity",
+                   "suicid", "kill myself", "self harm", "self-harm")
+
+
+def ollama_models():
+    """Models served by a local Ollama install (works with no internet). Empty list if Ollama is not running."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(OLLAMA_URL + "/api/tags", timeout=1.0) as r:
+            return [m["name"] for m in json.load(r).get("models", [])]
+    except Exception:
+        return []
+
+
+def extract_whatif(text):
+    """Pull simple 'what if' values (BMI, blood pressure, cholesterol, sugar, age) out of a typed question."""
+    import re
+    t, out = text.lower(), {}
+    m = re.search(r"bmi\D{0,12}(\d{2}(?:\.\d)?)", t)
+    if m:
+        out["bmi"] = float(m.group(1))
+    m = re.search(r"cholesterol\D{0,12}(\d{3})", t)
+    if m:
+        out["cholesterol"] = float(m.group(1))
+    m = re.search(r"(?:bp|blood pressure)\D{0,12}(\d{2,3})\s*(?:/|over)\s*(\d{2,3})", t)
+    if m:
+        out["systolic_bp"], out["diastolic_bp"] = float(m.group(1)), float(m.group(2))
+    m = re.search(r"fasting (?:blood )?(?:sugar|glucose)\D{0,12}(\d{2,3})", t)
+    if m:
+        out["fasting_sugar"] = float(m.group(1))
+    m = re.search(r"(?:glucose|ogtt)\D{0,12}(\d{2,3})", t)
+    if m and "fasting_sugar" not in out:
+        out["glucose_2h"] = float(m.group(1))
+    m = re.search(r"\bage\D{0,8}(\d{2})\b", t)
+    if m:
+        out["age"] = float(m.group(1))
+    return out
+
+
+def run_local(question, history, ctx):
+    """Answer with a model running on this computer through Ollama (no internet, nothing leaves the device)."""
+    import urllib.request
+    models = ollama_models()
+    if not models:
+        raise RuntimeError("no local model")
+    wf = extract_whatif(question)
+    extra = ("\nWhat-if result from the trained models: " + json.dumps(run_tool("what_if", wf, ctx))) if wf else ""
+    system = (LOCAL_PROMPT + "\n\nResults data: " + json.dumps(_clean(ctx["results"]))
+              + "\nFood guide: " + json.dumps({k: {g[1]: g[2] for g in v["groups"]} for k, v in FOOD.items()}) + extra)
+    payload = {"model": os.environ.get("OLLAMA_MODEL") or models[0], "stream": False, "options": {"temperature": 0.3},
+               "messages": [{"role": "system", "content": system}]
+               + [{"role": m["role"], "content": m["content"]} for m in history] + [{"role": "user", "content": question}]}
+    req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=90) as r:
+        return json.load(r)["message"]["content"].strip()
+
+
+def offline_answer(question, ctx):
+    """Built-in helper with no AI model and no internet: templates over the app's own results and models."""
+    q, R = question.lower(), ctx["results"]
+    d, h = R["diabetes"], R["heart_disease"]
+    if any(w in q for w in EMERGENCY_WORDS):
+        return ("**Please get medical help now.** If you have chest pain or pressure, trouble breathing, fainting, confusion, "
+                "repeated vomiting or fruity-smelling breath, call emergency services (112 in India) right away. This app "
+                "cannot help with emergencies.")
+    if any(w in q for w in ("hindi", "kannada", "translate")):
+        prefix = "Translation needs the online AI assistant, so here is the explanation in English.\n\n"
+    else:
+        prefix = ""
+    wf = extract_whatif(q)
+    if wf and any(w in q for w in ("what if", "if my", "were", "reduce", "lower", "drop", "increase", "change", "become")):
+        r = run_tool("what_if", wf, ctx)
+        if "error" not in r:
+            ch = ", ".join(f"{k.replace('_', ' ')} {v:g}" for k, v in r["changes_applied"].items())
+            return (f"With {ch}, the model scores change like this:\n\n- Diabetes: {r['diabetes']['before']} to {r['diabetes']['after']} out of 100\n"
+                    f"- Heart disease: {r['heart']['before']} to {r['heart']['after']} out of 100\n\n"
+                    "This compares model outputs. It is not a medical prediction. Some inputs affect only one of the two models.")
+    if any(w in q for w in ("food", "eat", "diet", "meal", "avoid", "drink")):
+        out = []
+        for key, name in (("diabetes", "diabetes"), ("heart", "heart")):
+            if key == "diabetes" and "heart" in q and "diabet" not in q and "sugar" not in q:
+                continue
+            if key == "heart" and ("diabet" in q or "sugar" in q) and "heart" not in q:
+                continue
+            g = {x[1]: x[2] for x in FOOD[key]["groups"]}
+            out.append(f"**For {name}:** eat more {'; '.join(g['Eat more'][:3]).lower()}. Limit {'; '.join(g['Limit or avoid'][:3]).lower()}.")
+        return prefix + "\n\n".join(out) + "\n\nSee the Food guide tab for the full list. This is general guidance, not a personal diet plan."
+    if any(w in q for w in ("exercise", "walk", "activity", "workout", "sleep")):
+        return "Aim for at least 150 minutes of moderate activity a week (for example brisk walking), and about 7 to 9 hours of sleep. Check with your doctor before starting hard exercise if you have chest symptoms."
+    if any(w in q for w in ("doctor", "test", "check-up", "checkup", "see a")):
+        tests = []
+        if d["category"] != "Low":
+            tests.append("a fasting blood sugar or HbA1c test")
+        if h["category"] != "Low":
+            tests.append("a blood pressure check, a cholesterol test and possibly an ECG")
+        return ("Based on your scores, a doctor may suggest " + " and ".join(tests) + "." if tests
+                else "Your scores are low, so regular yearly check-ups are usually enough. Ask your doctor what suits you.") \
+            + " Only a doctor can diagnose or advise on treatment."
+    if any(w in q for w in ("change", "first", "improve", "reduce", "lower", "prevent")):
+        up = [f"{x['input']} (+{x['points']})" for key in (d, h) for x in key["main_influences"] if x["points"] > 0]
+        txt = ("The inputs that pushed your scores up most were: " + ", ".join(up[:4]) + ". ") if up else "No single input stood out. "
+        return (prefix + txt + "Things you can influence include weight (BMI), blood pressure, cholesterol and blood sugar, "
+                "through food, activity and regular check-ups. Age and family history cannot be changed. Try the what-if "
+                "explorer below to see how the scores respond.")
+    if any(w in q for w in ("explain", "result", "score", "mean", "understand", "summary", "why")) or not q.strip():
+        def line(name, r):
+            inf = ", ".join(f"{x['input']} ({x['points']:+d})" for x in r["main_influences"][:3]) or "no single standout input"
+            return f"- **{name}:** {r['score']} out of 100 ({r['category']}), likely range {r['likely_range'][0]} to {r['likely_range'][1]}. Main influences: {inf}."
+        note = ("\n\nTypical values were used for: " + ", ".join(R["typical_values_used_for"]) + ", so treat this as a rough guide."
+                if R["typical_values_used_for"] else "")
+        return (prefix + line("Diabetes", d) + "\n" + line("Heart disease", h) + note
+                + "\n\nThese are model scores, not diagnoses. Please talk to a doctor about your results.")
+    return ("I can help with: **explain my results**, **what to change first**, **what if my BMI were 24** (BMI, blood pressure like "
+            "120/80, cholesterol, sugar or age), **food advice**, and **which tests to ask a doctor about**. For open "
+            "questions, turn on the online AI assistant or a local AI (Ollama).")
+
+
+def answer_question(q, history, ctx, api_key, model, use_cloud):
+    """Try online AI, then a local AI, then the built-in helper, so the assistant works with or without internet."""
+    hist = [{"role": m["role"], "content": m["content"]} for m in history]
+    if use_cloud and api_key:
+        try:
+            return run_agent(q, hist, ctx, api_key, model), "online AI"
+        except Exception:
+            pass
+    try:
+        return run_local(q, hist, ctx), "local AI"
+    except Exception:
+        pass
+    return offline_answer(q, ctx), "offline helper"
 
 
 def get_secret(name):
@@ -938,42 +1073,56 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
                 'changes using the same trained models, and answers food questions. It does not replace a doctor.</div>',
                 unsafe_allow_html=True)
     api_key = get_secret("ANTHROPIC_API_KEY")
-    if not api_key:
-        st.markdown('<div class="notice"><b>The AI assistant is switched off</b>The app owner needs to add an '
-                    '<code>ANTHROPIC_API_KEY</code> in the app secrets to turn it on. Everything else works without it.</div>',
-                    unsafe_allow_html=True)
+    local_ok = bool(ollama_models())
+    use_cloud = False
+    if api_key:
+        use_cloud = st.checkbox("Use the online AI assistant. I agree to send the health values I entered, my results and my "
+                                "questions to an AI service (Anthropic). I will not type my name or contact details. "
+                                "(Leave unticked to stay offline.)", key="ai_consent")
+    st.markdown(
+        '<div class="help"><b>Works with or without internet.</b> '
+        f'Online AI: {"ready, needs your permission above" if api_key else "off (no key)"} · '
+        f'Local AI (Ollama): {"ready" if local_ok else "not found"} · Offline helper: always ready.</div>', unsafe_allow_html=True)
+    chat = st.session_state.setdefault("chat", [])
+    count = st.session_state.get("ai_count", 0)
+    pending = st.session_state.pop("pending_q", None)
+    if pending and count < MAX_QUESTIONS:
+        with st.spinner("The assistant is thinking..."):
+            answer, mode = answer_question(pending[:400], chat, ctx, api_key, get_secret("ANTHROPIC_MODEL") or AGENT_MODEL, use_cloud)
+        chat += [{"role": "user", "content": pending[:400]}, {"role": "assistant", "content": answer, "mode": mode}]
+        st.session_state["ai_count"] = count + 1
+        count += 1
+    for m in chat:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+            if m.get("mode"):
+                st.caption(f"Answered by: {m['mode']}")
+    if count >= MAX_QUESTIONS:
+        st.caption("You have reached the question limit for this session.")
     else:
-        agree = st.checkbox("I agree to send the health values I entered, my results and my questions to an AI service "
-                            "(Anthropic) so the assistant can answer. I will not type my name or contact details.",
-                            key="ai_consent")
-        if agree:
-            chat = st.session_state.setdefault("chat", [])
-            count = st.session_state.get("ai_count", 0)
-            pending = st.session_state.pop("pending_q", None)
-            if pending and count < MAX_QUESTIONS:
-                with st.spinner("The assistant is thinking..."):
-                    try:
-                        answer = run_agent(pending[:400], chat, ctx, api_key, get_secret("ANTHROPIC_MODEL") or AGENT_MODEL)
-                    except Exception as e:  # never show keys or raw errors to the user
-                        answer = f"The assistant is unavailable right now ({type(e).__name__}). Please try again later."
-                chat += [{"role": "user", "content": pending[:400]}, {"role": "assistant", "content": answer}]
-                st.session_state["ai_count"] = count + 1
-                count += 1
-            for m in chat:
-                with st.chat_message(m["role"]):
-                    st.markdown(m["content"])
-            if count >= MAX_QUESTIONS:
-                st.caption("You have reached the question limit for this session.")
-            else:
-                q1, q2, q3, q4 = st.columns(4)
-                q1.button("Explain my results", on_click=queue_question, args=("Explain my results in simple words.",), key="ai_q1")
-                q2.button("What to change first?", on_click=queue_question, args=("What are the most important things I could change first, based on my results?",), key="ai_q2")
-                q3.button("Explain in Hindi", on_click=queue_question, args=("Explain my results in simple Hindi.",), key="ai_q3")
-                q4.button("Explain in Kannada", on_click=queue_question, args=("Explain my results in simple Kannada.",), key="ai_q4")
-                with st.form("ai_form", clear_on_submit=True):
-                    st.text_input("Ask a question", max_chars=400, key="ai_q", placeholder="For example: what if my BMI were 24?")
-                    st.form_submit_button("Ask", on_click=submit_question)
-            st.caption("AI answers can contain mistakes. Always check with a doctor for medical decisions.")
+        q1, q2, q3, q4 = st.columns(4)
+        q1.button("Explain my results", on_click=queue_question, args=("Explain my results in simple words.",), key="ai_q1")
+        q2.button("What to change first?", on_click=queue_question, args=("What are the most important things I could change first, based on my results?",), key="ai_q2")
+        q3.button("Food advice", on_click=queue_question, args=("What should I eat and avoid?",), key="ai_q3")
+        q4.button("Explain in Kannada", on_click=queue_question, args=("Explain my results in simple Kannada.",), key="ai_q4")
+        with st.form("ai_form", clear_on_submit=True):
+            st.text_input("Ask a question", max_chars=400, key="ai_q", placeholder="For example: what if my BMI were 24?")
+            st.form_submit_button("Ask", on_click=submit_question)
+    st.caption("AI answers can contain mistakes. Always check with a doctor for medical decisions.")
+
+    with st.expander("🎛️ Try your own what-if (works offline)"):
+        st.caption("Change a value to see how the two scores respond. This compares model outputs. It is not a medical prediction.")
+        w1, w2 = st.columns(2)
+        wf_bmi = w1.number_input("BMI", 15.0, 60.0, float(min(max(bmi, 15.0), 60.0)), step=0.5, key="wf_bmi")
+        wf_sbp = w2.number_input("Blood pressure: top number", 80, 220, int(sbp) if not pd.isna(sbp) else int(round(HM["medians"]["resting_bp"])), key="wf_sbp")
+        wf_chol = w1.number_input("Cholesterol (mg/dL)", 100, 600, int(chol) if not pd.isna(chol) else int(round(HM["medians"]["cholesterol"])), key="wf_chol")
+        wf_fbs = w2.number_input("Fasting blood sugar (mg/dL)", 40, 400, int(fasting) if not pd.isna(fasting) else 95, key="wf_fbs")
+        r = run_tool("what_if", {"bmi": wf_bmi, "systolic_bp": wf_sbp, "cholesterol": wf_chol, "fasting_sugar": wf_fbs}, ctx)
+        st.markdown('<table class="sens"><tr><th>Score</th><th>Now</th><th>With your changes</th><th>Change</th></tr>'
+                    f'<tr><td>Diabetes</td><td>{r["diabetes"]["before"]}</td><td>{r["diabetes"]["after"]}</td><td>{r["diabetes"]["after"] - r["diabetes"]["before"]:+d}</td></tr>'
+                    f'<tr><td>Heart disease</td><td>{r["heart"]["before"]}</td><td>{r["heart"]["after"]}</td><td>{r["heart"]["after"] - r["heart"]["before"]:+d}</td></tr></table>'
+                    '<div class="note">BMI affects only the diabetes model. Blood pressure, cholesterol and fasting sugar affect only the heart model.</div>',
+                    unsafe_allow_html=True)
 
     with st.expander("Curious how the model decides?"):
         st.markdown(f'<div class="fgrid">{importance_card("Diabetes model", "d", DM)}'
