@@ -1,3 +1,5 @@
+import json
+import os
 import random
 from pathlib import Path
 
@@ -14,7 +16,6 @@ from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precisi
 from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from ai_agent import render_agent
 
 st.set_page_config(page_title="Disease Risk Prediction", page_icon="🩺", layout="wide")
 
@@ -638,6 +639,143 @@ def reset_form():
     st.session_state.clear()
 
 
+# ------------------------------------------------------------------ optional AI assistant (LLM agent with tools)
+AGENT_MODEL = "claude-haiku-5-5"  # can be overridden with the ANTHROPIC_MODEL secret
+MAX_QUESTIONS = 8
+SYSTEM_PROMPT = """You are the AI assistant inside the Disease Risk Prediction app. The app has two trained machine learning \
+models (diabetes and heart disease). You help the user understand THEIR screening results.
+
+Rules:
+- For anything about the user's results, call get_results first. Never invent, estimate or recalculate scores yourself.
+- For "what if" questions (for example a different BMI or blood pressure), call what_if and report what it returns.
+- For food questions, call get_food_guide.
+- Scores are model scores out of 100, not probabilities of getting a disease. Ranges show how much a score depends on the data.
+- You are not a doctor. Do not diagnose, and never give advice about medicines, insulin or doses. For medical decisions, tell the \
+user to see a doctor.
+- If the user mentions emergency symptoms (chest pain or pressure, trouble breathing, fainting, or signs of very high blood sugar \
+such as confusion, vomiting or fruity-smelling breath), tell them to contact emergency services right away (112 in India).
+- If the user talks about harming themselves, respond kindly and encourage them to contact local emergency services, a crisis \
+helpline or someone they trust.
+- Use plain, friendly language and keep answers short (about 150 words) unless asked for more. Reply in the language the user writes \
+in or asks for (for example English, Hindi or Kannada).
+- Stay on topic. Politely decline requests unrelated to the app or the user's health results."""
+
+TOOLS = [
+    {"name": "get_results",
+     "description": "Get the user's current screening results: model scores out of 100, risk categories, likely ranges, the main "
+                    "inputs that influenced each score, the key values they entered, and which inputs were typical values "
+                    "instead of their own.",
+     "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "what_if",
+     "description": "Re-run the trained models with some of the user's values changed, to see how the scores respond. "
+                    "Provide only the fields to change. This compares model outputs and is not a medical prediction.",
+     "input_schema": {"type": "object", "properties": {
+         "bmi": {"type": "number", "description": "BMI, 15 to 60 (affects the diabetes model only)"},
+         "glucose_2h": {"type": "number", "description": "Blood glucose 2 hours after a glucose drink, mg/dL, 40 to 300 (diabetes model)"},
+         "diastolic_bp": {"type": "number", "description": "Blood pressure bottom number, 30 to 140 (diabetes model)"},
+         "systolic_bp": {"type": "number", "description": "Blood pressure top number, 80 to 220 (heart model)"},
+         "cholesterol": {"type": "number", "description": "Total cholesterol mg/dL, 100 to 600 (heart model)"},
+         "fasting_sugar": {"type": "number", "description": "Fasting blood sugar mg/dL, 40 to 400 (heart model)"},
+         "age": {"type": "number", "description": "Age in years, 21 to 90 (both models)"}},
+         "additionalProperties": False}},
+    {"name": "get_food_guide",
+     "description": "Get the app's general food guidance (eat more, in moderation, limit or avoid) for one condition.",
+     "input_schema": {"type": "object", "properties": {"condition": {"type": "string", "enum": ["diabetes", "heart"]}},
+                      "required": ["condition"], "additionalProperties": False}},
+]
+WHATIF_LIMITS = {"bmi": (15, 60), "glucose_2h": (40, 300), "diastolic_bp": (30, 140), "systolic_bp": (80, 220),
+                 "cholesterol": (100, 600), "fasting_sugar": (40, 400), "age": (21, 90)}
+
+
+def _clean(x):
+    if isinstance(x, dict):
+        return {k: _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return None if np.isnan(x) else round(float(x), 2)
+    if isinstance(x, np.integer):
+        return int(x)
+    return x
+
+
+def run_tool(name, args, ctx):
+    if name == "get_results":
+        return _clean(ctx["results"])
+    if name == "get_food_guide":
+        f = FOOD.get(args.get("condition"))
+        if not f:
+            return {"error": "condition must be diabetes or heart"}
+        return {"title": f["title"], "groups": {g[1]: g[2] for g in f["groups"]},
+                "note": "General guidance, not a personal diet plan."}
+    if name == "what_if":
+        d, h = dict(ctx["d_vals"]), dict(ctx["h_vals"])
+        applied = {}
+        for k, v in (args or {}).items():
+            if k not in WHATIF_LIMITS:
+                return {"error": f"unknown field {k}", "allowed": list(WHATIF_LIMITS)}
+            lo, hi = WHATIF_LIMITS[k]
+            v = float(min(max(float(v), lo), hi))
+            applied[k] = v
+            if k == "bmi":
+                d["BMI"] = v
+            elif k == "glucose_2h":
+                d["Glucose"] = v
+            elif k == "diastolic_bp":
+                d["BloodPressure"] = v
+            elif k == "systolic_bp":
+                h["resting_bp"] = v
+            elif k == "cholesterol":
+                h["cholesterol"] = v
+            elif k == "fasting_sugar":
+                h["fasting_blood_sugar"] = int(v > 120)
+            elif k == "age":
+                d["Age"], h["age"] = v, v
+        if not applied:
+            return {"error": "no fields to change were given"}
+        nd, nh = predict(DM, d), predict(HM, h)
+        return _clean({"changes_applied": applied,
+                       "diabetes": {"before": round(ctx["p_d"] * 100), "after": round(nd * 100)},
+                       "heart": {"before": round(ctx["p_h"] * 100), "after": round(nh * 100)},
+                       "note": "Model scores out of 100. This compares model outputs, not a medical prediction."})
+    return {"error": f"unknown tool {name}"}
+
+
+def run_agent(question, history, ctx, api_key, model):
+    """Tool-use loop: the assistant calls the app's own models and food guide, never computing scores itself."""
+    import anthropic
+    client = anthropic.Anthropic(api_key=api_key)
+    messages = [dict(m) for m in history] + [{"role": "user", "content": question}]
+    resp = None
+    for _ in range(5):
+        resp = client.messages.create(model=model, max_tokens=700, system=SYSTEM_PROMPT, tools=TOOLS, messages=messages)
+        messages.append({"role": "assistant", "content": resp.content})
+        if resp.stop_reason != "tool_use":
+            break
+        results = [{"type": "tool_result", "tool_use_id": b.id, "content": json.dumps(run_tool(b.name, b.input, ctx))}
+                   for b in resp.content if b.type == "tool_use"]
+        messages.append({"role": "user", "content": results})
+    text = "".join(b.text for b in resp.content if b.type == "text").strip()
+    return text or "Sorry, I could not produce an answer. Please try again."
+
+
+def get_secret(name):
+    try:
+        return st.secrets[name]
+    except Exception:
+        return os.environ.get(name)
+
+
+def submit_question():
+    q = st.session_state.get("ai_q", "").strip()
+    if q:
+        st.session_state["pending_q"] = q
+
+
+def queue_question(q):
+    st.session_state["pending_q"] = q
+
+
 BRAND = ('<div class="brand"><span class="logo">🩺</span><div><b>Disease Risk Prediction</b>'
          '<small>Diabetes and heart screening</small></div><span class="bt">AI-powered screening</span></div>')
 
@@ -739,15 +877,8 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
                 '<div class="section-sub">We swapped each of your values for the typical value in the data and measured how '
                 'the model score changed. These explanations come from the trained models.</div>',
                 unsafe_allow_html=True)
-    st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}')
-    render_agent({
-        "models": {"diabetes": DM, "heart": HM},
-        "vals": {"diabetes": d_vals, "heart": h_vals},
-        "scores": {"diabetes": (p_d, lo_d, hi_d), "heart": (p_h, lo_h, hi_h)},
-        "drivers": {"diabetes": drv_d, "heart": drv_h},
-        "assumed": assumed, "sex": sex, "predict": predict, "level": level,
-        "friendly": FRIENDLY, "food": FOOD,
-    })
+    st.markdown(f'<div class="fgrid">{drivers_card("Diabetes score", "d", drv_d)}'
+                f'{drivers_card("Heart disease score", "h", drv_h)}</div>', unsafe_allow_html=True)
 
     if whatif is not None:
         base_pts, alt_pts = round(p_d * 100), round(whatif * 100)
@@ -785,6 +916,64 @@ if st.session_state.get("view") == "results" and "saved" in st.session_state:
                 '<div class="urgent"><b>Get medical help promptly for signs of dangerously high blood sugar:</b>extreme thirst '
                 'with frequent urination and unexplained weight loss, nausea or vomiting, fruity-smelling breath, confusion or '
                 'unusual drowsiness, or worsening blurred vision.</div>', unsafe_allow_html=True)
+
+    # ---------------------------------------------------------- AI assistant (optional)
+    ctx = {
+        "p_d": p_d, "p_h": p_h, "d_vals": d_vals, "h_vals": h_vals,
+        "results": {
+            "diabetes": {"score": round(p_d * 100), "category": lvl_d, "likely_range": [round(lo_d * 100), round(hi_d * 100)],
+                         "main_influences": [{"input": FRIENDLY[k], "points": round(d * 100)} for k, d in drv_d]},
+            "heart_disease": {"score": round(p_h * 100), "category": lvl_h, "likely_range": [round(lo_h * 100), round(hi_h * 100)],
+                              "main_influences": [{"input": FRIENDLY[k], "points": round(d * 100)} for k, d in drv_h]},
+            "typical_values_used_for": assumed,
+            "entered_values": {"age": age, "sex": sex, "bmi": bmi, "bp_top": sbp, "bp_bottom": dbp, "cholesterol": chol,
+                               "fasting_sugar": fasting, "glucose_2h_test": glucose,
+                               "chest_pain_level": S["cp"], "chest_pain_during_exercise": S["exang"]},
+            "notes": ["Scores are model scores out of 100, not probabilities.",
+                      "The diabetes model was trained on women's records." if sex == "Male" else ""],
+        },
+    }
+    st.markdown('<div class="section-title">Ask the AI assistant</div>'
+                '<div class="section-sub">Optional. The assistant explains your results in simple words, tries "what if" '
+                'changes using the same trained models, and answers food questions. It does not replace a doctor.</div>',
+                unsafe_allow_html=True)
+    api_key = get_secret("ANTHROPIC_API_KEY")
+    if not api_key:
+        st.markdown('<div class="notice"><b>The AI assistant is switched off</b>The app owner needs to add an '
+                    '<code>ANTHROPIC_API_KEY</code> in the app secrets to turn it on. Everything else works without it.</div>',
+                    unsafe_allow_html=True)
+    else:
+        agree = st.checkbox("I agree to send the health values I entered, my results and my questions to an AI service "
+                            "(Anthropic) so the assistant can answer. I will not type my name or contact details.",
+                            key="ai_consent")
+        if agree:
+            chat = st.session_state.setdefault("chat", [])
+            count = st.session_state.get("ai_count", 0)
+            pending = st.session_state.pop("pending_q", None)
+            if pending and count < MAX_QUESTIONS:
+                with st.spinner("The assistant is thinking..."):
+                    try:
+                        answer = run_agent(pending[:400], chat, ctx, api_key, get_secret("ANTHROPIC_MODEL") or AGENT_MODEL)
+                    except Exception as e:  # never show keys or raw errors to the user
+                        answer = f"The assistant is unavailable right now ({type(e).__name__}). Please try again later."
+                chat += [{"role": "user", "content": pending[:400]}, {"role": "assistant", "content": answer}]
+                st.session_state["ai_count"] = count + 1
+                count += 1
+            for m in chat:
+                with st.chat_message(m["role"]):
+                    st.markdown(m["content"])
+            if count >= MAX_QUESTIONS:
+                st.caption("You have reached the question limit for this session.")
+            else:
+                q1, q2, q3, q4 = st.columns(4)
+                q1.button("Explain my results", on_click=queue_question, args=("Explain my results in simple words.",), key="ai_q1")
+                q2.button("What to change first?", on_click=queue_question, args=("What are the most important things I could change first, based on my results?",), key="ai_q2")
+                q3.button("Explain in Hindi", on_click=queue_question, args=("Explain my results in simple Hindi.",), key="ai_q3")
+                q4.button("Explain in Kannada", on_click=queue_question, args=("Explain my results in simple Kannada.",), key="ai_q4")
+                with st.form("ai_form", clear_on_submit=True):
+                    st.text_input("Ask a question", max_chars=400, key="ai_q", placeholder="For example: what if my BMI were 24?")
+                    st.form_submit_button("Ask", on_click=submit_question)
+            st.caption("AI answers can contain mistakes. Always check with a doctor for medical decisions.")
 
     with st.expander("Curious how the model decides?"):
         st.markdown(f'<div class="fgrid">{importance_card("Diabetes model", "d", DM)}'
@@ -972,5 +1161,5 @@ else:
 
 st.markdown(f'<div class="foot"><b>Disease Risk Prediction</b> · Diabetes and heart screening · {MODEL_LABEL} · Streamlit · v2.1<br>'
             'B45 - Artificial Intelligence and Data Science · HNN College of Engineering<br>'
-                        'Educational screening tool, not a medical diagnosis. This app has no accounts or database and does not store your answers. '
-            'If you tick the consent box for the AI assistant, your entered values and scores are sent to Anthropic to generate the explanation.</div>', unsafe_allow_html=True)
+            'Educational screening tool, not a medical diagnosis. This app has no accounts or database and does not '
+            'store your answers itself. The optional AI assistant sends data to an AI provider only if you agree.</div>', unsafe_allow_html=True)
